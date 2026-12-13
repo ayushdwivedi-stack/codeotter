@@ -166,6 +166,47 @@ function getGitDiff(options: DiffOptions = {}, paths: readonly string[] | null |
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 10 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
+// git quotes a path in `diff --git` when it holds a non-ASCII byte, `"`, `\` or a control character,
+// and writes the bytes as `\` plus three octal digits (`core.quotePath`, on by default).
+function gitPath(raw: string): string {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const body = raw.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i];
+    if (char !== "\\") {
+      bytes.push(...Buffer.from(char, "utf8"));
+      continue;
+    }
+    const escape = body[i + 1];
+    if (escape !== undefined && /[0-7]/.test(escape)) {
+      bytes.push(parseInt(body.slice(i + 1, i + 4), 8));
+      i += 3;
+    } else if (escape === "n") {
+      bytes.push(0x0a);
+      i++;
+    } else if (escape === "t") {
+      bytes.push(0x09);
+      i++;
+    } else if (escape !== undefined) {
+      bytes.push(...Buffer.from(escape, "utf8"));
+      i++;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+function takeGitPath(header: string): [string, string] | null {
+  if (header.startsWith('"')) {
+    let end = 1;
+    while (end < header.length && header[end] !== '"') end += header[end] === "\\" ? 2 : 1;
+    if (end >= header.length) return null;
+    return [header.slice(0, end + 1), header.slice(end + 1).trimStart()];
+  }
+  const space = header.indexOf(" ");
+  return space < 0 ? [header, ""] : [header.slice(0, space), header.slice(space + 1).trimStart()];
+}
+
 function parseDiff(diffText: string): DiffFile[] {
   const files: DiffFile[] = [];
   let currentFile: DiffFile | null = null;
@@ -176,9 +217,10 @@ function parseDiff(diffText: string): DiffFile[] {
     const line = lines[i];
     if (line.startsWith("diff --git ")) {
       inHunk = false;
-      const match = line.match(/diff --git a\/(.+?) b\/(.+)/);
-      if (match) {
-        currentFile = { path: match[2], additions: 0, deletions: 0 };
+      const split = takeGitPath(line.slice("diff --git ".length));
+      const target = split && takeGitPath(split[1]);
+      if (target) {
+        currentFile = { path: gitPath(target[0]).replace(/^b\//, ""), additions: 0, deletions: 0 };
         files.push(currentFile);
       }
     } else if (currentFile) {

@@ -107,3 +107,48 @@ test("CLI parseDiff: hunk lines starting with -- or ++ are counted", async (ctx)
   }
   ctx.diagnostic("two files in one diff keep separate counts and skip the second file's --- / +++ headers");
 });
+
+test("CLI parseDiff: quoted paths keep their own name and line counts", async (ctx) => {
+  // Same bootstrap as above: an empty $CODEOTTER_HOME keeps the module import away from a real .env.
+  const home = mkdtempSync(join(tmpdir(), "codeotter-cli-parse-diff-quoted-"));
+  Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
+  ctx.after(() => rmSync(home, { recursive: true, force: true }));
+  const { parseDiff } = await import("../tui/codeotter.ts");
+
+  // git quotes a non-ASCII path and writes each byte as \ plus three octal digits (#167).
+  const quotedDiff = [
+    "diff --git a/app.ts b/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/app.ts",
+    "+++ b/app.ts",
+    "@@ -1 +1,2 @@",
+    " a",
+    "+b",
+    'diff --git "a/caf\\303\\251.md" "b/caf\\303\\251.md"',
+    "new file mode 100644",
+    "index 0000000..3333333",
+    "--- /dev/null",
+    '+++ "b/caf\\303\\251.md"',
+    "@@ -0,0 +1,2 @@",
+    "+y",
+    "+z",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseDiff(quotedDiff), [
+    { path: "app.ts", additions: 1, deletions: 0 },
+    { path: "café.md", additions: 2, deletions: 0 },
+  ]);
+
+  // A quoted path that holds a tab name decodes to one file name.
+  const escapes = [
+    'diff --git "a/tab\\there.md" "b/tab\\there.md"',
+    "--- \"a/tab\\there.md\"",
+    "+++ \"b/tab\\there.md\"",
+    "@@ -1 +1,2 @@",
+    " a",
+    "+b",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseDiff(escapes), [{ path: "tab\there.md", additions: 1, deletions: 0 }]);
+  ctx.diagnostic("quoted headers decode git's octal escapes and keep their own counts");
+});
