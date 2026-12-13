@@ -13,7 +13,7 @@ type Extra = [marker: string, body: string, label: string];
 type InlineCall = { r: { review: { findings: unknown[] } }; repo: string };
 interface Detail { startLine?: number; line: number }
 
-// `attribution` is comments.ts's footer line; tests that don't read it get none, and pass the real one to check it.
+// `attribution` is config.ts's footer line; tests that don't read it get none, and pass the real one to check it.
 export function loadTools({ answer, body = "Author text.", reflectMin = 0, files = {}, attribution = () => "" }: { answer: string | ((prompt: string) => string); body?: string; reflectMin?: number; files?: Record<string, string>; attribution?: () => string }) {
   const calls: { prompts: string[]; comments: { repo: string; extra: Extra[] }[]; bodies: string[]; inline: InlineCall[] } = { prompts: [], comments: [], bodies: [], inline: [] };
   const pr = { url: "https://github.com/acme/shop/pull/7", number: 7, title: "fix totals", body, author: { login: "dev" }, baseRefName: "main", headRefName: "fix", headRefOid: "abc1234", changedFiles: 1, additions: 2, deletions: 1 };

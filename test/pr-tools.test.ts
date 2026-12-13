@@ -5,11 +5,7 @@ import { test } from "node:test";
 import { loadTools } from "./helpers/pr-tools.ts";
 
 test("PR tools: describe, ask, improve, docs, changelog", async (ctx) => {
-
-
-
-const url = "https://github.com/acme/shop/pull/7";
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}` || process.argv[1].endsWith("test-pr-tools.ts")) {
+  const url = "https://github.com/acme/shop/pull/7";
   // Describe: rendered from normalised fields, unknown types dropped, injection in table cells neutralised.
   const t = loadTools({ answer: 'ok {"title":"Add tax to cart totals","type":["Bug fix","Nonsense"],"summary":["Totals now include 15% tax."],"files":[{"file":"src/cart.js","change":"multiply | by `1.15`"}]}' });
   assert.deepStrictEqual(Object.keys(t.PR_TOOLS).includes("describe"), true);
@@ -112,5 +108,4 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}` || proc
   ctx.diagnostic("changelog");
 
   ctx.diagnostic("All PR tools tests passed");
-}
 });

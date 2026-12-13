@@ -67,6 +67,14 @@ export function availableUpdate(): { version: string; url: string } | null {
   }
   return release.version && newer(release.version, VERSION) ? { version: release.version, url: release.url } : null;
 }
+// The open-source line under a comment's footer link, so a teammate who reads a review can find the project. A blank line
+// first keeps it a paragraph of its own; plain markdown, no HTML, so every forge renders it. On by default;
+// CODEOTTER_HIDE_ATTRIBUTION=1 leaves it out (read per call). The scores comment, the review summary, the triage comment
+// and the PR tool comments all end with it.
+export function attribution(): string {
+  if (process.env.CODEOTTER_HIDE_ATTRIBUTION === "1") return "";
+  return "\n\n_Reviewed by [CodeOtter](https://github.com/dharmeshgurnani/CodeOtter?utm_source=pr-comment&utm_medium=bot&utm_campaign=attribution), open-source self-hosted AI code review. ⭐ if it helped._";
+}
 // <repo-id>
 // owner/name everywhere, except Azure DevOps: azure~org/project/repo, whose project and repository names may hold spaces,
 // and GitLab: gitlab~group[/subgroup...]/project (nested groups, up to 20 segments).
