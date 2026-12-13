@@ -1,5 +1,5 @@
 // Running a review: triage, startOrPollReview, posting inline suggestions and comments, score().
-import { APP_URL, REPO_RE } from "./config.ts";
+import { APP_URL, attribution, REPO_RE } from "./config.ts";
 import { PROVIDERS } from "./providers.ts";
 import { store } from "./store.ts";
 import { createPrComment, forgeOf, ghAsApp, ghAsync, isForgeRepo, parsePrUrl, prFetchSource, prUrlFor, readPr, repos, validPrUrl } from "./git.ts";
@@ -82,7 +82,7 @@ const TRIAGE_CONTEXT = "codeotter/triage";
 export const triageConfig = async (): Promise<TriageConfig> => ({ auto: false, stopAt: 75, ...((await store.getSetting("triage")) || {}) });
 const triageRuns = new Map<string, Promise<TriageResult>>();
 const postTriageStatus = (repo: string, sha: string, state: StatusState, description: string, url: string): Promise<unknown> => postCommitStatus(repo, sha, TRIAGE_CONTEXT, state, description, url);
-function formatTriageComment(t: TriageResult): string {
+export function formatTriageComment(t: TriageResult): string {
   const level = S1_SCORES.correctness_risk[Math.min(4, Math.round(t.risk / 25))];
   return [
     "<!-- codeotter:triage -->",
@@ -90,7 +90,7 @@ function formatTriageComment(t: TriageResult): string {
     "",
     `**${t.verdict === "attention" ? "⚠️ Needs attention" : "✅ OK to continue"}**: correctness risk **${t.risk}/100** (${level}), blast radius ${t.blast}/100. Stops at risk ${t.stopAt}.`,
     "",
-    `System One \`${t.model}\` · ${t.seconds}s · commit \`${t.headSha.slice(0, 7)}\` · [Full review](${APP_URL}/review?pr=${encodeURIComponent(t.url)})`,
+    `System One \`${t.model}\` · ${t.seconds}s · commit \`${t.headSha.slice(0, 7)}\` · [Full review](${APP_URL}/review?pr=${encodeURIComponent(t.url)})${attribution()}`,
   ].join("\n");
 }
 async function saveTriage<T extends TriageEntry>(entry: T): Promise<T> {

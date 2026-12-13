@@ -77,7 +77,9 @@ export function extractChangedSymbols(diff: string, exportedOnly = false): strin
   return [...symbols].slice(0, 15);
 }
 
-export async function sliceOutsideDiffImpact(repo: string, diff: string, changedFiles: string[] = []): Promise<OutsideImpact> {
+// `cwd`: a checkout of the pull request's repository. Without one (every remote PR) nothing greps the local disk, which
+// is CodeOtter's own directory, and callers come from GitHub code search.
+export async function sliceOutsideDiffImpact(repo: string, diff: string, changedFiles: string[] = [], cwd?: string): Promise<OutsideImpact> {
   const symbols = extractChangedSymbols(diff);
   // The working directory is CodeOtter, not a checkout of a remote Forgejo/Gitea PR.
   if (isForgeRepo(repo)) return { symbols, callers: [], outsideCallers: 0, uniqueFiles: 0, formatted: "" };
@@ -86,11 +88,13 @@ export async function sliceOutsideDiffImpact(repo: string, diff: string, changed
   const changedSet = new Set(changedFiles.map((f) => f.replace(/\\/g, "/")));
   const callers: OutsideCaller[] = [];
   const excludeArgs = changedFiles.flatMap((f) => [":!" + f, ":!" + f.replace(/\\/g, "/")]);
+  const skip = (f: string): boolean => changedSet.has(f) || NON_CODE_RE.test(f) || /(^|\/)(LICEN[CS]E|COPYING|NOTICE)[^/]*$/i.test(f);
 
-  // 1. Local git grep (instant, zero-network)
-  for (const sym of symbols) {
+  // 1. Local git grep in the checkout (instant, zero-network)
+  for (const sym of cwd ? symbols : []) {
     try {
       const raw = execFileSync("git", ["grep", "-n", "-w", sym, "--", ".", ...excludeArgs], {
+        cwd,
         encoding: "utf8",
         timeout: 4000,
         maxBuffer: 4 << 20,
@@ -103,7 +107,7 @@ export async function sliceOutsideDiffImpact(repo: string, diff: string, changed
           const file = parts[0].replace(/\\/g, "/");
           const lineNum = parseInt(parts[1], 10);
           const snippet = parts.slice(2).join(":").trim();
-          if (!changedSet.has(file) && !/\.(lock|map|min\.js|svg|png|json)$/i.test(file)) {
+          if (!skip(file)) {
             callers.push({ symbol: sym, file, line: lineNum, snippet: snippet.slice(0, 140) });
           }
         }
@@ -112,18 +116,16 @@ export async function sliceOutsideDiffImpact(repo: string, diff: string, changed
     if (callers.length >= 12) break;
   }
 
-  // 2. Remote GitHub code search fallback if no local git hits
+  // 2. Remote GitHub code search fallback if no local git hits: only code files whose matched text calls `sym(`.
   if (callers.length === 0 && repo && REPO_RE.test(repo)) {
     for (const sym of symbols.slice(0, 3)) {
       try {
-        const raw = await ghAsync("api", `search/code?q=repo:${repo}+${encodeURIComponent(sym)}&per_page=5`).catch(() => "");
+        const raw = await ghAsync("api", "-H", "Accept: application/vnd.github.text-match+json", `search/code?q=repo:${repo}+${encodeURIComponent(sym)}&per_page=5`).catch(() => "");
         if (raw) {
-          const data = JSON.parse(raw) as { items?: { path: string }[] };
+          const data = JSON.parse(raw) as { items?: { path: string; text_matches?: { fragment?: string }[] }[] };
           for (const item of data.items || []) {
-            const f = item.path;
-            if (!changedSet.has(f) && !/\.(lock|map|min\.js|svg|png|json)$/i.test(f)) {
-              callers.push({ symbol: sym, file: f, line: 1, snippet: `reference to ${sym}` });
-            }
+            const call = (item.text_matches || []).flatMap((m) => String(m.fragment ?? "").split("\n")).find((l) => l.includes(`${sym}(`));
+            if (call && !skip(item.path)) callers.push({ symbol: sym, file: item.path, line: 1, snippet: call.trim().slice(0, 140) });
           }
         }
       } catch {}

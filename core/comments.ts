@@ -1,5 +1,5 @@
 // Pull request comment bodies: scores, review and the blast-radius diagram.
-import { APP_URL } from "./config.ts";
+import { APP_URL, attribution } from "./config.ts";
 import { HOTSPOTS } from "./diff.ts";
 import { issueLabel } from "./context.ts";
 import { deriveSuggestionFromDetail, S1_SCORES } from "./engines.ts";
@@ -17,14 +17,6 @@ export type ReviewCommentInput = ScoresCommentInput & MermaidInput & Partial<Pic
 
 // A label in a markdown table cell: custom check names are user text, so no pipes, tags, backticks or line breaks.
 const mdCell = (s: string): string => String(s).replace(/[|<>`\s]+/g, " ").trim();
-
-// The open-source line under a comment's footer link, so a teammate who reads a review can find the project. A blank line
-// first keeps it a paragraph of its own on every forge. On by default; CODEOTTER_HIDE_ATTRIBUTION=1 leaves it out (read per call).
-// The scores comment, the review summary and the PR tool comments (pr-tools.ts) all end with it.
-export function attribution(): string {
-  if (process.env.CODEOTTER_HIDE_ATTRIBUTION === "1") return "";
-  return "\n\n<sub>Reviewed by [CodeOtter](https://github.com/dharmeshgurnani/CodeOtter?utm_source=pr-comment&utm_medium=bot&utm_campaign=attribution), open-source self-hosted AI code review. ⭐ if it helped.</sub>";
-}
 
 export function formatScoresComment(r: ScoresCommentInput): string {
   const { pr, blast, review: v, gates = [], linkedIssues = [], headSha, incremental } = r;
