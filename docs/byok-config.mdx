@@ -51,6 +51,8 @@ CodeOtter runs two engines, and you pick each one independently:
 - **System 2** is the BYOK provider above. It writes the review, walkthrough, findings and inline committable `suggestion` blocks.
 - **System 1** is the rubric engine. Run it locally with a model you download under **Settings → System → Local models** (Laya typed-decisions, Kev 0.8B, or Kev 4B, the most accurate and best with a GPU), or point it at TypeSafe Jev, Cloudflare Clef through OpenRouter, or a custom System One endpoint that speaks the typed System One contract.
 
+For a hosted System 1 provider, **Context size (characters)** in the System One dialog sets how much of the diff is sent per request (empty: 80,000). Lower it if the provider rejects large pull requests. When the provider answers `max_tokens_exceeded`, CodeOtter retries once with the compact summary local models get (changed files and the largest hunks); if that also fails, the review fails with the provider's error. Scores never fall back to the language model.
+
 A common setup is Claude for System 2 prose plus a local Laya sidecar for System 1 scoring: System 1 runs on your machine, and System 2 sends the diff and its surrounding context to Anthropic.
 
 ## Where keys live

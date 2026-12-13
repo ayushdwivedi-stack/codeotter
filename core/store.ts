@@ -19,7 +19,7 @@ import type { McpToken } from "./mcp-tokens.ts";
 // here (dynamic ones such as a forge id) read as unknown and the caller narrows.
 export interface Invite { id: string; provider: string; pb: string; login: string; role: Role; repos?: string[]; at?: string }
 export interface GithubAppSetting { id?: number | string; slug?: string; owner?: string; pem?: string; clientId?: string; clientSecret?: string; webhookSecret?: string; forwardSecret?: string; actionSecret?: string }
-export interface ModelSetting { provider?: string; model?: string; apiKey?: string; baseUrl?: string }
+export interface ModelSetting { provider?: string; model?: string; apiKey?: string; baseUrl?: string; contextChars?: number }
 export interface TriageSetting { auto: boolean; stopAt: number }
 // A stored triage: the scores, or the error of a failed run (review.ts TriageEntry).
 export interface TriageResult { url: string; repo: string; headSha: string; at: string; risk?: number; blast?: number; error?: string }

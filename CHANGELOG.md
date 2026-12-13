@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Large pull requests no longer fail with a hosted System One model.** TypeSafe Jev rejected big diffs with `400 max_tokens_exceeded` on every retry, so the whole review failed. The System One dialog under **Settings → System → Model provider** has a **Context size (characters)** field for hosted providers (empty keeps 80,000), and a `max_tokens_exceeded` answer is retried once with the compact change summary local models get before the review fails (#165).
 - **`codeotter pr --json` keeps stdout clean for JSON output.** `codeotter pr <number> --json` no longer prints `🦦 Fetching PR #<n>...` on stdout before the JSON result (or on failure), and `--post-comment` with `--json` writes its confirmation line to stderr so scripts such as `codeotter pr 42 --json | jq .scores` can parse stdout directly (#168).
 - **A review no longer loses a file with a non-ASCII name.** git quotes a path such as `café.md` as `"caf\303\251.md"` in `diff --git` (`core.quotePath`, on by default), and the CLI's diff parser matched only the unquoted form, so the file dropped out of the file list and its added and removed lines were counted for the file before it. The parser now reads a quoted header on both sides, turns the octal escapes back into bytes and decodes them as UTF-8, and leaves an unquoted header unchanged (#167).
 
