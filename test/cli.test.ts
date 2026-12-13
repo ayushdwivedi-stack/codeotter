@@ -144,6 +144,10 @@ try {
   assert.equal(prNoGh.status, 1, 'codeotter pr without gh exits 1');
   assert.match(prNoGh.stderr, /GitHub CLI/, 'codeotter pr without gh names the GitHub CLI');
   assert.doesNotMatch(prNoGh.stderr, /ENOENT/, 'codeotter pr without gh does not expose raw ENOENT');
+  const prNoGhJson = spawnSync(process.execPath, [cli, 'pr', '42', '--json'], { cwd: temp, env: prNoGhEnv, encoding: 'utf8', timeout: 10000 });
+  assert.equal(prNoGhJson.status, 1, 'codeotter pr --json without gh exits 1');
+  assert.equal(prNoGhJson.stdout, '', 'codeotter pr --json prints nothing on stdout when it fails');
+  assert.match(prNoGhJson.stderr, /GitHub CLI/, 'codeotter pr --json without gh names the GitHub CLI on stderr');
   const typoStaged = spawn(['review', '--stagged']);
   assert.equal(typoStaged.status, 2, 'review --stagged exits 2');
   assert.match(typoStaged.stderr, /Unknown option: --stagged/);

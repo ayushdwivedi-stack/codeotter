@@ -1109,7 +1109,9 @@ async function main() {
       process.exit(1);
     }
 
-    console.log(`${c.dim}🦦 Fetching PR #${prRef}...${c.reset}`);
+    if (!flags.json) {
+      console.log(`${c.dim}🦦 Fetching PR #${prRef}...${c.reset}`);
+    }
     try {
       const prJson = execFileSync("gh", ["pr", "view", prRef, "--json", "number,title,body,files,headRefName,baseRefName,url"], { encoding: "utf8" });
       const pr: { number: number; title: string; body: string; url: string } = JSON.parse(prJson);
@@ -1125,8 +1127,13 @@ async function main() {
 
       if (flags.postComment) {
         const markdown = formatMarkdownComment(result, pr.url);
-        execFileSync("gh", ["pr", "comment", prRef, "--body", markdown], { stdio: "inherit" });
-        console.log(`${c.green}✅ Posted scorecard comment to PR #${pr.number}${c.reset}`);
+        execFileSync("gh", ["pr", "comment", prRef, "--body", markdown], { stdio: flags.json ? ["inherit", "pipe", "inherit"] : "inherit" });
+        const postedLine = `${c.green}✅ Posted scorecard comment to PR #${pr.number}${c.reset}`;
+        if (flags.json) {
+          console.error(postedLine);
+        } else {
+          console.log(postedLine);
+        }
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {

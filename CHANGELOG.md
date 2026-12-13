@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`codeotter pr --json` keeps stdout clean for JSON output.** `codeotter pr <number> --json` no longer prints `🦦 Fetching PR #<n>...` on stdout before the JSON result (or on failure), and `--post-comment` with `--json` writes its confirmation line to stderr so scripts such as `codeotter pr 42 --json | jq .scores` can parse stdout directly (#168).
 - **A review no longer loses a file with a non-ASCII name.** git quotes a path such as `café.md` as `"caf\303\251.md"` in `diff --git` (`core.quotePath`, on by default), and the CLI's diff parser matched only the unquoted form, so the file dropped out of the file list and its added and removed lines were counted for the file before it. The parser now reads a quoted header on both sides, turns the octal escapes back into bytes and decodes them as UTF-8, and leaves an unquoted header unchanged (#167).
 
 - **CI is green again after the Hono 5 upgrade.** Hono 5 types query values as possibly missing, which failed the type check on `main` and stopped every test run since. The sign-in callback now refuses a request without a `code` (`Sign-in returned no code, try again`) instead of passing nothing to PocketBase. On Windows, JSON-file storage retries replacing a settings or audit file that antivirus or the search indexer briefly holds open. The core tests run at most 4 files at a time, which is faster and stops out-of-memory crashes on laptops.
