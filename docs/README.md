@@ -153,5 +153,5 @@ node .github/scripts/docs-check/check-docs.mjs docs
 ## Style
 
 - Write for someone installing or running CodeOtter: short sentences, concrete commands, real values.
-- Document what ships today. Planned work belongs in [ROADMAP.md](../ROADMAP.md).
+- Document what ships today. Planned work belongs on [the GitHub project](https://github.com/users/dharmeshgurnani/projects/4).
 - When a code change alters behaviour, update the docs in the same pull request.

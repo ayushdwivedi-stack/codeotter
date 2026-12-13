@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The roadmap lives on the [GitHub project](https://github.com/users/dharmeshgurnani/projects/4).** `ROADMAP.md` is gone. Planned work, its priority and its status are tickets on the public CodeOtter Roadmap & Backlog board, and the README, CONTRIBUTING, the docs rules and the PR template point there.
+
 ## 0.11.6 (2026-12-13)
 
 - **Large pull requests no longer fail with a hosted System One model.** TypeSafe Jev rejected big diffs with `400 max_tokens_exceeded` on every retry, so the whole review failed. The System One dialog under **Settings → System → Model provider** has a **Context size (characters)** field for hosted providers (empty keeps 80,000), and a `max_tokens_exceeded` answer is retried once with the compact change summary local models get before the review fails (#165).
