@@ -293,5 +293,5 @@ Want to be on this list? Start with a [`good first issue`](https://github.com/dh
 - **License**: Open source under the [GNU AGPL-3.0](LICENSE). Free to self-host, modify and redistribute; anyone who runs a modified version as a network service must publish their changes.
 - **Contributing**: Contributions and feedback are welcome! Please check out [`CONTRIBUTING.md`](CONTRIBUTING.md) to get started. Start with a [`good first issue`](https://github.com/dharmeshgurnani/CodeOtter/labels/good%20first%20issue).
 - **Code of conduct**: [Contributor Covenant 2.1](CODE_OF_CONDUCT.md).
-- **What's next**: [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+- **What's next**: [Roadmap](https://github.com/users/dharmeshgurnani/projects/4) · [Changelog](CHANGELOG.md)
 - **Issues**: [Report a bug](https://github.com/dharmeshgurnani/CodeOtter/issues/new?template=bug.yml) · [Request a feature](https://github.com/dharmeshgurnani/CodeOtter/issues/new?template=feature.yml) · [Security policy](SECURITY.md)
