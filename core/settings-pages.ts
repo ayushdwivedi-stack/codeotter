@@ -588,6 +588,7 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
             { key: "model", label: "Model", type: "select", hideWhen: { field: "provider", in: ["none", ...localIds] }, hint: s1Live.length ? `${s1Live.length} models listed by ${S1_PROVIDERS[s1.provider].label}.` : "", optionsFrom: { action: "listmodels", on: ["provider", "apiKey", "baseUrl"] }, optionsBy: { field: "provider", map: { none: [], ...Object.fromEntries(Object.entries(S1_PROVIDERS).map(([k, x]) => [k, x.models.map((value) => ({ value, label: value, icon: modelIcon(value, k) }))])), ...(s1Live.length ? { [s1.provider]: s1Live } : {}) } } },
             { key: "apiKey", label: "API key", type: "password", hideWhen: { field: "provider", in: ["none", ...localIds] }, hint: s1.apiKey ? `Saved key ${mask(s1.apiKey)}. Leave blank to keep it.` : s1.provider === "custom" ? "Optional." : "No key saved yet.", placeholder: mask(s1.apiKey) || "paste key", linkBy: { field: "provider", map: Object.fromEntries(Object.entries(S1_PROVIDERS).filter(([, x]) => x.keyUrl).map(([k, x]) => [k, { label: "Get a key", url: x.keyUrl || "" }])) } },
             { key: "baseUrl", label: "Base URL", type: "text", hideWhen: { field: "provider", in: ["none", ...localIds] }, placeholder: "http://host:port", defaultBy: { field: "provider", map: { none: "", ...Object.fromEntries(Object.entries(S1_PROVIDERS).map(([k, x]) => [k, x.baseUrl])) } } },
+            { key: "contextChars", label: "Context size (characters)", type: "number", min: 4000, step: 1000, placeholder: "80000", hint: "Diff budget per request. Empty: 80,000.", hideWhen: { field: "provider", in: ["none", ...localIds] } },
             { key: "status", label: "Status", type: "readonly", hideWhen: { field: "provider", in: ["none", ...Object.keys(S1_PROVIDERS).filter((k) => !S1_PROVIDERS[k].local)] }, hint: s1.local ? "Download, switch or delete local models under Settings / Local models." : "" },
       ];
       const s1Spec = S1_PROVIDERS[s1.provider];
@@ -622,7 +623,7 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
             // Fast triage: System One rates correctness risk and blast radius of each PR and sets the codeotter/triage status.
             { key: "triageAuto", label: "Fast triage", type: "checkbox", text: "Triage new and updated pull requests and set the codeotter/triage status", hideWhen: { field: "provider", in: ["none"] } },
             { key: "triageStopAt", label: "Fail triage at risk", type: "range", min: 25, max: 100, step: 25, hint: "codeotter/triage fails at or above this correctness risk.", hideWhen: { field: "provider", in: ["none"] } },
-          ], values: { provider: s1.provider, model: s1.model, apiKey: "", baseUrl: s1.baseUrl, status: s1.local ? localStatus(s1.local).text : "", triageAuto: triage.auto, triageStopAt: triage.stopAt } },
+          ], values: { provider: s1.provider, model: s1.model, apiKey: "", baseUrl: s1.baseUrl, contextChars: s1.local ? "" : s1.contextChars ?? "", status: s1.local ? localStatus(s1.local).text : "", triageAuto: triage.auto, triageStopAt: triage.stopAt } },
         },
       ];
       const sections: Section[] = [
@@ -664,7 +665,7 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
         if (provider === "custom" && !/^https?:\/\//.test(String(v.baseUrl || ""))) throw new Error("Custom endpoint needs a base URL");
         const prev = (await store.getSetting("s1")) || {};
         const apiKey = String(v.apiKey || (prev.provider === v.provider && (v.baseUrl || "") === (prev.baseUrl || "") ? prev.apiKey : "") || "");
-        await store.setSetting("s1", provider === "none" ? { provider: "none" } : S1_PROVIDERS[provider].local ? { provider } : { provider, model: String(v.model || ""), baseUrl: String(v.baseUrl || ""), apiKey });
+        await store.setSetting("s1", provider === "none" ? { provider: "none" } : S1_PROVIDERS[provider].local ? { provider } : { provider, model: String(v.model || ""), baseUrl: String(v.baseUrl || ""), apiKey, ...(Number(v.contextChars) > 0 ? { contextChars: Math.round(Number(v.contextChars)) } : {}) });
         if (S1_PROVIDERS[provider]?.local && sidecars.s1.id && sidecars.s1.id !== provider) stopSidecar("s1");
         modelCache.clear();
       }

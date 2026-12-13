@@ -192,15 +192,22 @@ export async function scoreWithSystemOne(pr: PullRequest, diff: string, c: S1Con
   const state = s1State(pr, diff, c, guide, gitHistory, linkedIssues, learnings, incrementalCtx, outsideImpact, accepted, sandbox);
   const { questions, gates: gateDefs } = s1Questions(c, guide, linkedIssues, checks);
   let a: S1Answers;
+  const ask = (s: Record<string, unknown>): Promise<S1Answers> => askSystemOne(s, questions, c, onPartial ? (partial) => {
+    const readyScores: Partial<Record<ScoreKey, number>> = {};
+    for (const k of Object.keys(S1_SCORES) as ScoreKey[]) {
+      if (partial[`score_${k}`] !== undefined) readyScores[k] = Math.max(0, Math.min(100, Math.round((Number(partial[`score_${k}`]?.score) || 0) / 4 * 100)));
+    }
+    const gates = gateDefs.filter((g) => partial[`gate_${g.id}`] !== undefined).map((g) => toGate(g, Number(partial[`gate_${g.id}`].noul) || 0));
+    onPartial({ readyScores, gates, done: false });
+  } : undefined);
   try {
-    a = await askSystemOne(state, questions, c, onPartial ? (partial) => {
-      const readyScores: Partial<Record<ScoreKey, number>> = {};
-      for (const k of Object.keys(S1_SCORES) as ScoreKey[]) {
-        if (partial[`score_${k}`] !== undefined) readyScores[k] = Math.max(0, Math.min(100, Math.round((Number(partial[`score_${k}`]?.score) || 0) / 4 * 100)));
-      }
-      const gates = gateDefs.filter((g) => partial[`gate_${g.id}`] !== undefined).map((g) => toGate(g, Number(partial[`gate_${g.id}`].noul) || 0));
-      onPartial({ readyScores, gates, done: false });
-    } : undefined);
+    try {
+      a = await ask(state);
+    } catch (err) {
+      // A hosted model over its input limit: retry once with the compact digest local models get.
+      if (c.local || !/max_tokens_exceeded/.test((err as Error).message)) throw err;
+      a = await ask({ pull_request: changeDigest(pr, diff, Math.min(c.contextChars || 12000, 12000)), ...(state.sandbox_test_run ? { sandbox_test_run: state.sandbox_test_run } : {}) });
+    }
   } catch (err) {
     throw new Error(`System One model ${c.provider}/${c.model} failed: ${(err as Error).message}`);
   }

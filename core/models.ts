@@ -49,7 +49,7 @@ export async function s1Config(): Promise<S1Config> {
   }
   const apiKey = saved.apiKey || (p.keyEnv && process.env[p.keyEnv]) || "";
   const baseUrl = saved.baseUrl || p.baseUrl;
-  return { provider, model: saved.model || p.models[0] || "", baseUrl, apiKey, enabled: provider === "custom" ? !!baseUrl : !!apiKey };
+  return { provider, model: saved.model || p.models[0] || "", baseUrl, apiKey, contextChars: Number(saved.contextChars) || undefined, enabled: provider === "custom" ? !!baseUrl : !!apiKey };
 }
 // Model calls carry an optional caller abort signal on the config (c.signal) next to their timeout.
 const withAbort = (signal: AbortSignal | undefined, ms: number): AbortSignal => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
