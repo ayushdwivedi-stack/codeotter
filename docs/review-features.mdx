@@ -9,7 +9,7 @@ The review page is a side-by-side 30/70 layout: calibrated **0–100 gauges** on
 
 ## Context the models see
 
-- **Smart context (outside-diff impact)**: CodeOtter extracts the functions, methods and classes a diff modifies and scans files outside the diff for their callers and importers, so a change cannot silently break an unmodified call site.
+- **Smart context (outside-diff impact)**: CodeOtter extracts the functions, methods and classes a diff modifies and scans files outside the diff for their callers, so a change cannot silently break an unmodified call site. On GitHub the callers come from GitHub code search: a hit counts only when it is in a code file (not Markdown, text, config or a licence) and its matched text calls the symbol (`name(`).
 - **Dynamic context**: each code hunk is extended upward to its enclosing function, method or class, read from the PR head (JS/TS, Python, Go, Rust, Java/C#, Kotlin, Swift, Ruby, PHP), and trailing context is cut to one line. Setting: **Repository settings → Review → Context above a change** (Off, 8, 16 default, 32 lines).
 - **Large pull requests**: a diff over the budget is not cut at a character count. Files in the main language go first, then other code, then docs and config, then lockfiles and generated output. A file too big to fit shows its leading hunks (at most half the budget), hunks that only delete lines are dropped, and every file left out is still named with its line counts.
 - **Tickets, static analysis and related repositories**: Jira and Linear tickets, gitleaks, Semgrep and Trivy results, and usages in other onboarded repositories can join the context. See [Extra review context](/docs/review-context).
