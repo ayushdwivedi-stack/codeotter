@@ -72,6 +72,18 @@ test("http routes", async (ctx) => {
   ctx.diagnostic("gated routes answer the operator in file mode; ?org= is validated");
 
   {
+    // onboarding's language model list is PROVIDERS minus local models, so it cannot drift from Settings
+    const { PROVIDERS } = await import("../core/providers.ts");
+    const [status, body] = await json(await app.request("/api/onboarding"));
+    assert.equal(status, 200);
+    const list = body.llmProviders as { id: string; label: string }[];
+    assert.deepEqual(list.map((p) => p.id), Object.keys(PROVIDERS).filter((k) => !PROVIDERS[k].local));
+    for (const id of ["gemini", "groq", "deepseek", "ollama", "custom"]) assert.ok(list.some((p) => p.id === id), id);
+    assert.equal(list.find((p) => p.id === "openai")?.label, "OpenAI (ChatGPT)");
+  }
+  ctx.diagnostic("onboarding status lists the hosted language model providers");
+
+  {
     // analytics events in file mode: one JSON line each in CODEOTTER_HOME/analytics.jsonl
     const post = await app.request("/api/learnings?org=acme", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prUrl: "https://github.com/acme/api/pull/3", title: "noise" }) });
     assert.equal(post.status, 200);

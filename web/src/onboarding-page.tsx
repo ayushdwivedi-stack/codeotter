@@ -39,6 +39,7 @@ type OnboardingStatus = {
   repos: string[];
   s1: { provider: string; model: string; baseUrl: string; hasKey: boolean };
   llm: { provider: string; model: string; baseUrl: string; hasKey: boolean };
+  llmProviders: { id: string; label: string }[];
   localModels: {
     s1: { id: string; label: string; sizeMB: number; status: string; info?: string }[];
     llm: { id: string; label: string; sizeMB: number; status: string }[];
@@ -1021,57 +1022,13 @@ export function OnboardingPage({
                       <div>
                         <label className="block text-xs font-medium text-neutral-700">Provider</label>
                         <select
-                          value={cloudS1Provider}
-                          onChange={(e) => setCloudS1Provider(e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
-                        >
-                          <option value="jev">TypeSafe Jev (Cloud)</option>
-                          <option value="jev_openrouter">OpenRouter (TypeSafe Jev)</option>
-                          <option value="clef">OpenRouter (Cloudflare Clef)</option>
-                          <option value="custom">Custom System 1 Endpoint</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-neutral-700">API Key</label>
-                        <input
-                          type="password"
-                          value={cloudS1Key}
-                          onChange={(e) => setCloudS1Key(e.target.value)}
-                          placeholder="Paste API key"
-                          className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
-                        />
-                      </div>
-                    </div>
-                    {cloudS1Provider === "custom" && (
-                      <div className="mt-3">
-                        <label className="block text-xs font-medium text-neutral-700">Custom Base URL</label>
-                        <input
-                          type="text"
-                          value={cloudS1Url}
-                          onChange={(e) => setCloudS1Url(e.target.value)}
-                          placeholder="http://127.0.0.1:8080/v1"
-                          className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Cloud LLM */}
-                  <div className="rounded-xl border border-neutral-200 p-4">
-                    <h2 className="text-xs font-semibold text-neutral-900">Language Model Provider</h2>
-                    <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <div>
-                        <label className="block text-xs font-medium text-neutral-700">Provider</label>
-                        <select
                           value={cloudLlmProvider}
                           onChange={(e) => setCloudLlmProvider(e.target.value)}
                           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900"
                         >
-                          <option value="anthropic">Anthropic (Claude)</option>
-                          <option value="openai">OpenAI (GPT-4o/5)</option>
-                          <option value="minimax">MiniMax</option>
-                          <option value="openrouter">OpenRouter</option>
-                          <option value="ollama">Ollama (Local Server)</option>
+                          {status?.llmProviders.map((p) => (
+                            <option key={p.id} value={p.id}>{p.label}</option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -1095,9 +1052,9 @@ export function OnboardingPage({
                         />
                       </div>
                     </div>
-                    {cloudLlmProvider === "ollama" && (
+                    {(cloudLlmProvider === "ollama" || cloudLlmProvider === "custom") && (
                       <div className="mt-3">
-                        <label className="block text-xs font-medium text-neutral-700">Ollama Server Base URL</label>
+                        <label className="block text-xs font-medium text-neutral-700">Base URL</label>
                         <input
                           type="text"
                           value={cloudLlmUrl}
