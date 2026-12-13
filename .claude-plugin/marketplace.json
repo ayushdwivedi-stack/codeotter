@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "Official CodeOtter plugin marketplace for Claude Code: dual-engine AI pull request reviews, blast radius analysis, and pre-merge safety gates.",
-    "version": "0.11.5"
+    "version": "0.11.6"
   },
   "plugins": [
     {
       "name": "codeotter",
       "source": "./plugins/codeotter",
-      "version": "0.11.5",
+      "version": "0.11.6",
       "description": "Dual-engine AI code review scores, blast radius analysis, outside-caller tracing, and pre-merge safety gates via MCP, skills, slash commands, and subagents.",
       "category": "code-review",
       "keywords": ["code-review", "pull-request", "blast-radius", "merge-gates", "mcp", "security"]

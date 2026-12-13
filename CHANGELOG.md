@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.6 (2026-12-13)
 
 - **The roadmap lives on the [GitHub project](https://github.com/users/dharmeshgurnani/projects/4).** `ROADMAP.md` is gone. Planned work, its priority and its status are tickets on the public CodeOtter Roadmap & Backlog board, and the README, CONTRIBUTING, the docs rules and the PR template point there.
 - **Large pull requests no longer fail with a hosted System One model.** TypeSafe Jev rejected big diffs with `400 max_tokens_exceeded` on every retry, so the whole review failed. The System One dialog under **Settings → System → Model provider** has a **Context size (characters)** field for hosted providers (empty keeps 80,000), and a `max_tokens_exceeded` answer is retried once with the compact change summary local models get before the review fails (#165).
@@ -10,10 +10,8 @@
 - **`codeotter pr --json` keeps stdout clean for JSON output.** `codeotter pr <number> --json` no longer prints `🦦 Fetching PR #<n>...` on stdout before the JSON result (or on failure), and `--post-comment` with `--json` writes its confirmation line to stderr so scripts such as `codeotter pr 42 --json | jq .scores` can parse stdout directly (#168).
 - **The web test toolchain no longer pulls a vulnerable undici.** `web/pnpm-lock.yaml` resolves `undici` (via `jsdom`, dev only) to 8.14.1 instead of 8.11.2, which clears the five Dependabot alerts for undici below 8.12.2.
 - **A review no longer loses a file with a non-ASCII name.** git quotes a path such as `café.md` as `"caf\303\251.md"` in `diff --git` (`core.quotePath`, on by default), and the CLI's diff parser matched only the unquoted form, so the file dropped out of the file list and its added and removed lines were counted for the file before it. The parser now reads a quoted header on both sides, turns the octal escapes back into bytes and decodes them as UTF-8, and leaves an unquoted header unchanged (#167).
-
 - **CI is green again after the Hono 5 upgrade.** Hono 5 types query values as possibly missing, which failed the type check on `main` and stopped every test run since. The sign-in callback now refuses a request without a `code` (`Sign-in returned no code, try again`) instead of passing nothing to PocketBase. On Windows, JSON-file storage retries replacing a settings or audit file that antivirus or the search indexer briefly holds open. The core tests run at most 4 files at a time, which is faster and stops out-of-memory crashes on laptops.
 - **The Model provider page no longer crashes with TypeSafe Jev as System One.** TypeSafe's model list now names each model with `name` instead of `id`, and CodeOtter passed the whole object through as the model, so **Settings → System → Model provider** failed with `e.split is not a function` whenever Jev was the System One provider with a saved key. The list now reads `name` as well as `id` and plain strings, and skips any entry that has none of them (#164).
-
 - **PR review comments indent suggestion blocks.** Each line of a finding's suggestion is now indented by two spaces so single- and multi-line suggestions stay inside their list item instead of turning later findings and the footer into a code block (#169).
 
 ## 0.11.5 (2026-12-11)

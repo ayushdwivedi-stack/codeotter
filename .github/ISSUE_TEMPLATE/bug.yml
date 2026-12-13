@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: CodeOtter Version / Commit
-      placeholder: "0.11.5, Docker :latest, or git commit sha"
+      placeholder: "0.11.6, Docker :latest, or git commit sha"
     validations:
       required: true
   - type: input
