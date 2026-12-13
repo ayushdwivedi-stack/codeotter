@@ -34,6 +34,8 @@ async function status(c: Context<Env>) {
     repos: rs,
     s1: { provider: s1.provider, model: s1.model, baseUrl: s1.baseUrl, hasKey: !!s1.apiKey },
     llm: { provider: llm.provider, model: llm.model, baseUrl: llm.baseUrl, hasKey: !!llm.apiKey },
+    // hosted language model providers for the Cloud APIs step; local models are the Local step
+    llmProviders: Object.entries(PROVIDERS).filter(([, p]) => !p.local).map(([id, p]) => ({ id, label: p.label })),
     localModels: {
       s1: LOCAL_S1.map((m) => ({ id: m.id, label: m.label, sizeMB: m.sizeMB, status: localStatus(m).state, info: contextNote(m) })),
       llm: LOCAL_LLM.map((m) => ({ id: m.id, label: m.label, sizeMB: m.sizeMB, status: localStatus(m).state })),
