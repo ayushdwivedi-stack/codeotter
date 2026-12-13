@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`codeotter pr --json` keeps stdout clean for JSON output.** `codeotter pr <number> --json` no longer prints `🦦 Fetching PR #<n>...` on stdout before the JSON result (or on failure), and `--post-comment` with `--json` writes its confirmation line to stderr so scripts such as `codeotter pr 42 --json | jq .scores` can parse stdout directly (#168).
 - **The Model provider page no longer crashes with TypeSafe Jev as System One.** TypeSafe's model list now names each model with `name` instead of `id`, and CodeOtter passed the whole object through as the model, so **Settings → System → Model provider** failed with `e.split is not a function` whenever Jev was the System One provider with a saved key. The list now reads `name` as well as `id` and plain strings, and skips any entry that has none of them (#164).
 
 ## 0.11.5 (2026-12-11)
