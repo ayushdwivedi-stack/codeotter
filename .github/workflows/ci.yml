@@ -24,7 +24,7 @@ jobs:
       - name: Web build (strict TypeScript)
         run: pnpm -C web build
       - name: Core and TUI tests (node:test)
-        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results.xml "test/*.test.ts"
+        run: node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results.xml "test/*.test.ts"
       - name: Web tests (Vitest)
         run: pnpm -C web test -- --reporter=default --reporter=junit --outputFile=test-results/web.xml
       - name: Browser smoke (Playwright)

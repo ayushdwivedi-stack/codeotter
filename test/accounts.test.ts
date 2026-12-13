@@ -290,6 +290,11 @@ try {
   assert.ok(["/onboarding?step=2&connected=github", "/settings/git?connected=github"].includes(install.headers.get("location") || ""), install.headers.get("location") || "no location");
   assert.ok(!/pr_auth=/.test(install.headers.get("set-cookie") ?? ""), "an install redirect never signs anyone in");
   ctx.diagnostic("a GitHub App install that lands on the sign-in callback goes back to onboarding, not to /login");
+  const noCodeStart = await call("/api/auth/start?provider=github");
+  const noCodeKey = /pr_oauth=([^;]+)/.exec(noCodeStart.headers.get("set-cookie") ?? "")?.[1];
+  const noCode = await call("/auth/callback?state=st", { cookie: `pr_oauth=${noCodeKey}` });
+  assert.equal(noCode.headers.get("location"), `/login?login_error=${encodeURIComponent("Sign-in returned no code, try again")}`);
+  ctx.diagnostic("a callback without a code is refused before PocketBase is asked");
   const mallory = await signIn({ token: "tmal", record: { id: "u-mal", role: "", name: "mallory", email: "", verified: false }, meta: { username: "mallory" } });
   assert.equal(mallory.location, `/login?login_error=${encodeURIComponent("Not invited: ask an owner for an invite")}`);
   assert.ok(!/pr_auth=tmal/.test(mallory.cookie), "no session for a refused sign-in");

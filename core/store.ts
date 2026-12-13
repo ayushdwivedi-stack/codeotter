@@ -146,8 +146,20 @@ const isEvent = (x: unknown): x is AnalyticsEvent => isObj(x) && typeof x.kind =
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const isoSince = (since: string) => { if (!ISO_RE.test(since)) throw new Error("Invalid time"); return since; };
 const readConfig = (): Record<string, unknown> => (existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, "utf8")) : {});
+// Windows refuses a rename onto a file another process (antivirus, the search indexer) briefly holds open: retry a
+// few times before giving up, as graceful-fs does. Synchronous on purpose: callers rely on the write being done.
+const pause = new Int32Array(new SharedArrayBuffer(4));
+const replaceFile = (tmp: string, file: string) => {
+  for (let attempt = 0; ; attempt++) {
+    try { return renameSync(tmp, file); } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || attempt >= 9 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw err;
+      Atomics.wait(pause, 0, 0, 10 * (attempt + 1));
+    }
+  }
+};
 // Write to a sibling file and rename: a crash mid-write never leaves half a JSON document behind.
-const writeJsonAtomic = (file: string, value: unknown) => { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(value, null, 2)); renameSync(tmp, file); };
+const writeJsonAtomic = (file: string, value: unknown) => { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(value, null, 2)); replaceFile(tmp, file); };
 // Settings are whole objects read, modified and written back; poll loops and web saves run them one at a time.
 let settingsChain: Promise<unknown> = Promise.resolve();
 const withSettingsLock = <T>(fn: () => Promise<T>): Promise<T> => { const run = settingsChain.then(fn, fn); settingsChain = run.catch(() => {}); return run; };
@@ -408,7 +420,7 @@ const fileAudit: AuditStore = {
     if (keep.length === all.length) return 0;
     const tmp = `${AUDIT}.${process.pid}.tmp`;
     writeFileSync(tmp, keep.map((e) => `${JSON.stringify(e)}\n`).join(""));
-    renameSync(tmp, AUDIT);
+    replaceFile(tmp, AUDIT);
     return all.length - keep.length;
   }),
 };

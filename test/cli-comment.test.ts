@@ -86,10 +86,20 @@ test("CLI PR comment: scorecard Markdown", async (ctx) => {
   );
   assert.ok(withFindings.includes("`src/a.ts:12`: **Off by one**"));
   assert.ok(withFindings.includes("`src/b.ts`: **Naming**"));
-  assert.ok(withFindings.includes("  ```suggestion\ni < n\n  ```"));
+  assert.ok(withFindings.includes("  ```suggestion\n  i < n\n  ```"));
   assert.equal(withFindings.match(/```suggestion/g)?.length, 1);
   ctx.diagnostic("findings print file:line or the file alone, and a suggestion gets a suggestion block");
-
+  const multilineSuggestion = formatMarkdownComment(
+    review({
+      findings: [
+        { file: "src/a.ts", line: 12, severity: "high", title: "Off by one", detail: "", suggestion: "const x = 1;\nconst y = 2;" },
+        { file: "src/b.ts", line: 3, severity: "note", title: "Naming", detail: "", suggestion: "" },
+      ],
+    }),
+  );
+  assert.ok(multilineSuggestion.includes("  ```suggestion\n  const x = 1;\n  const y = 2;\n  ```"));
+  assert.ok(multilineSuggestion.includes("\n- **[NOTE]** `src/b.ts:3`: **Naming**"));
+  ctx.diagnostic("multiline suggestions stay indented inside their list item and do not swallow later findings");
   assert.ok(base.endsWith("*Generated autonomously by [CodeOtter](https://github.com/dharmeshgurnani/CodeOtter)*"));
   ctx.diagnostic("the comment ends with the footer link");
 });

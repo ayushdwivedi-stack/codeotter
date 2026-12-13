@@ -88,11 +88,13 @@ auth.get("/auth/callback", async (c) => {
   }
   if (!flow || flow.expires < Date.now() || flow.state !== q.state) return fail("Sign-in state mismatch, try again");
   if (q.error) return fail(q.error_description || q.error);
+  const code = q.code;
+  if (!code) return fail("Sign-in returned no code, try again");
   let signedIn: AuthResult | undefined;
   // the provider's login, or the account's email, for the audit log (a refused sign-in has no account left)
   const who = () => signedIn?.meta?.username || signedIn?.record.email || "";
   try {
-    signedIn = await store.authWithOAuth2({ provider: flow.provider, code: q.code, codeVerifier: flow.codeVerifier, redirectURL: `${APP_URL}/auth/callback` });
+    signedIn = await store.authWithOAuth2({ provider: flow.provider, code, codeVerifier: flow.codeVerifier, redirectURL: `${APP_URL}/auth/callback` });
     // First account: owner. Later ones need an invite; an uninvited account is deleted again, never left usable.
     // Microsoft: the directory's mail (or UPN), trusted only while the app is pinned to one tenant
     let entraEmail = "";
