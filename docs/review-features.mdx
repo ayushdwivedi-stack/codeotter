@@ -127,6 +127,8 @@ Setting: **Resolve fixed comments** in Repository settings, on by default and ac
 
 **Post scores on PR**, **Add PR review as a comment** and **Post inline suggestions** are on by default and publish scorecards, review summaries and committable fixes. Comments are **updated in place** on each run instead of piling up. Findings below the [minimum severity](#review-profile-and-minimum-severity) are left out of what is posted.
 
+On GitHub, inline suggestions go out as one review. GitHub refuses the whole review if it can't place any one comment, for example on a line outside the pull request's diff, so CodeOtter then posts each suggestion as its own review, about a second apart. Only the suggestions GitHub still refuses are listed in a single PR comment, and the server log records GitHub's reason for each refusal. A rate limit or any error other than a placement refusal stops the per-suggestion retries; the rest go into the PR comment.
+
 With a GitHub App and its private key stored (**Create app** saves both), comments, inline reviews, triage commit statuses, PR description updates and command reactions are posted as `<app>[bot]`. A repository the app is not installed on keeps posting as the saved token, `GH_TOKEN` or the `gh` login. The GitHub row under **Settings → System → Git providers** shows who posts. The `codeotter/checks` result is a GitHub check run where the App is installed: see [Review rules and checks](/docs/repo-rules#custom-pre-merge-checks).
 
 ## Review next
