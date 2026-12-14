@@ -294,3 +294,67 @@ rmSync(connTemp, { recursive: true, force: true });
 ctx.diagnostic('connect / disconnect read and clear the connection file.');
 ctx.diagnostic('CLI smoke tests passed: help, version, headless MCP and installation environment isolation.');
 });
+
+test('CLI review names the source of each diff in its progress line and title', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'codeotter-diff-label-'));
+  const cliPath = fileURLToPath(new URL('../tui/codeotter.ts', import.meta.url));
+  // A stub model server records each request (the review title is in the prompt) and refuses the call.
+  const requests: string[] = [];
+  const stub = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      requests.push(body);
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end('{"error":"stub"}');
+    });
+  });
+  await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  const { port } = stub.address() as AddressInfo;
+  const env: NodeJS.ProcessEnv = { ...process.env, CODEOTTER_HOME: join(temp, 'home'), CODEOTTER_UPDATE_CHECK: '0' };
+  const runCli = (args: string[], cwd: string, input = '') => new Promise<{ stdout: string; status: number | null }>((resolve, reject) => {
+    const child = spawnProcess(process.execPath, [cliPath, ...args], { cwd, env });
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.resume();
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ stdout, status }));
+    child.stdin.end(input);
+  });
+  try {
+    const repo = join(temp, 'repo');
+    mkdirSync(repo);
+    const git = (args: string[]) => execFileSync('git', ['-c', 'user.name=codeotter-test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, stdio: 'ignore' });
+    git(['init', '-q']);
+    // Commit 1, commit 2 (the --base range is HEAD~1...HEAD), then a staged change on top for --staged.
+    writeFileSync(join(repo, 'a.ts'), 'const a = 1;\n');
+    git(['add', 'a.ts']);
+    git(['commit', '-q', '-m', 'init']);
+    writeFileSync(join(repo, 'a.ts'), 'const a = 2;\n');
+    git(['add', 'a.ts']);
+    git(['commit', '-q', '-m', 'second']);
+    writeFileSync(join(repo, 'a.ts'), 'const a = 3;\n');
+    git(['add', 'a.ts']);
+    const diffText = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n';
+    const oneDiff = join(temp, 'one.diff');
+    writeFileSync(oneDiff, diffText);
+    // --staged and --base run while the change is staged; then unstage it for the plain working-tree run.
+    const cases = [
+      { name: '--diff', args: ['--diff', oneDiff], cwd: temp, progress: `changes from ${oneDiff}`, title: `Workspace Changes (from ${oneDiff})` },
+      { name: '--diff -', args: ['--diff', '-'], cwd: temp, input: diffText, progress: 'changes from standard input', title: 'Workspace Changes (from standard input)' },
+      { name: '--staged', args: ['--staged'], cwd: repo, progress: 'staged changes', title: 'Workspace Changes (staged)' },
+      { name: '--base', args: ['--base', 'HEAD~1'], cwd: repo, progress: 'changes against HEAD~1', title: 'Workspace Changes (vs HEAD~1)' },
+      { name: 'working tree', args: [], cwd: repo, progress: 'working tree changes', title: 'Workspace Changes (unstaged)' },
+    ];
+    for (const c of cases) {
+      if (c.name === 'working tree') git(['reset', '-q']);
+      requests.length = 0;
+      const result = await runCli(['review', ...c.args, '--provider', 'ollama', '--base-url', `http://127.0.0.1:${port}/v1`], c.cwd, c.input);
+      assert.ok(result.stdout.includes(`Analyzing ${c.progress}...`), `${c.name} names its source in the progress line`);
+      assert.ok(requests.some((body) => body.includes(c.title)), `${c.name} names its source in the review title`);
+    }
+  } finally {
+    stub.close();
+    rmSync(temp, { recursive: true, force: true });
+  }
+});

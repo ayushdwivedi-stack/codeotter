@@ -728,7 +728,7 @@ function startMcpServer(options: { url?: string | null; org?: string | null; loc
       if (!isGitRepo()) throw new Error("Not a git repository.");
       const diff = getGitDiff({ staged, base }, files);
       if (!diff.trim()) throw new Error("No changes detected in local git diff.");
-      const scopeLabel = staged ? "staged" : base ? `vs ${base}` : "working tree";
+      const { title: scopeLabel } = reviewScope({ staged, base }, "working tree");
       return runReview(diff, { title: title || `Workspace Changes (${scopeLabel})`, body: body || "" });
     },
     blastRadius: async ({ staged, base, files }: { staged?: boolean; base?: string; files?: string[] }) => {
@@ -745,7 +745,7 @@ function startMcpServer(options: { url?: string | null; org?: string | null; loc
       if (!isGitRepo()) throw new Error("Not a git repository.");
       const diff = getGitDiff({ staged, base }, files);
       if (!diff.trim()) return { passed: true, empty: true, minScore, failedGates: [], scores: null, summary: "No changes detected." };
-      const scopeLabel = staged ? "staged" : base ? `vs ${base}` : "working tree";
+      const { title: scopeLabel } = reviewScope({ staged, base }, "working tree");
       const result = await runReview(diff, { title: `Pre-Merge Gate Check (${scopeLabel})` });
       const failedGates = result.gates.filter((g) => !g.pass);
       const quality = Number(result.scores.quality) || 0;
@@ -969,6 +969,18 @@ function didYouMeanCommand(unknown: string): string | null {
   return best;
 }
 
+// Where a review's changes came from, named in the progress line and the review title. Order matches how the diff is read:
+// --diff, then --staged, then --base, else the working tree (`workingTreeTitle` is the title for that case).
+function reviewScope(source: { diffFile?: string | null; staged?: boolean | null; base?: string | null }, workingTreeTitle: string): { progress: string; title: string } {
+  if (source.diffFile) {
+    const name = source.diffFile === "-" ? "standard input" : source.diffFile;
+    return { progress: `changes from ${name}`, title: `from ${name}` };
+  }
+  if (source.staged) return { progress: "staged changes", title: "staged" };
+  if (source.base) return { progress: `changes against ${source.base}`, title: `vs ${source.base}` };
+  return { progress: "working tree changes", title: workingTreeTitle };
+}
+
 async function main() {
   let argv = process.argv.slice(2);
   // Accept `--name=value` for value flags: split at the first `=` so a value
@@ -1123,6 +1135,7 @@ async function main() {
 
   if (command === "review" || command === "ci" || command === "diff") {
     let diff = "";
+    const scope = reviewScope(flags, "unstaged");
     if (flags.diffFile) {
       if (flags.diffFile === "-" && process.stdin.isTTY) {
         console.error(`${c.red}Error: --diff - reads the diff from standard input, but stdin is a terminal. Pipe a diff in (git diff | codeotter --diff -) or pass a file.${c.reset}`);
@@ -1162,12 +1175,11 @@ async function main() {
     }
 
     if (!flags.json) {
-      const modeDesc = flags.staged ? "staged changes" : flags.base ? `changes against ${flags.base}` : "working tree changes";
-      console.log(`${c.dim}🦦 Analyzing ${modeDesc}...${c.reset}`);
+      console.log(`${c.dim}🦦 Analyzing ${scope.progress}...${c.reset}`);
     }
 
     try {
-      const result = await runReview(diff, { ...flags, title: `Workspace Changes (${flags.staged ? "staged" : "unstaged"})` });
+      const result = await runReview(diff, { ...flags, title: `Workspace Changes (${scope.title})` });
 
       if (flags.json) {
         console.log(JSON.stringify(result, null, 2));
