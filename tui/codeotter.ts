@@ -1066,6 +1066,7 @@ async function main() {
   // `pr` and `connect` take one positional argument; every other command
   // takes none. A value flag consumes the token after it (flagValue above
   // already exits 2 when that token is missing or another flag).
+  let positional: string | undefined;
   {
     let positionalAllowed = command === "pr" || command === "connect";
     let i = argv.length > 0 && !argv[0].startsWith("-") ? 1 : 0;
@@ -1084,6 +1085,7 @@ async function main() {
       }
       if (positionalAllowed) {
         positionalAllowed = false;
+        positional = arg;
         continue;
       }
       console.error(`Unexpected argument: ${arg}`);
@@ -1109,7 +1111,7 @@ async function main() {
   }
 
   if (command === "connect") {
-    const url = argv[1] && !argv[1].startsWith("-") ? argv[1] : undefined;
+    const url = positional;
     await connectCommand(url, { token: flags.token, org: flags.org });
     return;
   }
@@ -1196,7 +1198,7 @@ async function main() {
   }
 
   if (command === "pr") {
-    const prRef = argv[1];
+    const prRef = positional;
     if (!prRef) {
       console.error(`${c.red}Error: Please specify a PR URL or PR number. Example: codeotter pr 42${c.reset}`);
       process.exit(1);

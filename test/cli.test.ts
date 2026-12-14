@@ -175,6 +175,14 @@ try {
   const extraWord = spawn(['review', '--files', 'a.ts', 'b.ts']);
   assert.equal(extraWord.status, 2, 'review --files a.ts b.ts exits 2');
   assert.match(extraWord.stderr, /Unexpected argument: b\.ts/);
+  const prFlagFirst = spawnSync(process.execPath, [cli, 'pr', '--model', 'qwen2.5-coder', '42'], { cwd: temp, env: { ...env, PATH: emptyPath }, encoding: 'utf8', timeout: 10000 });
+  assert.match(prFlagFirst.stdout, /Fetching PR #42\.\.\./, 'pr reads its argument after a flag');
+  const prJsonNoNumber = spawn(['pr', '--json']);
+  assert.equal(prJsonNoNumber.status, 1, 'pr --json without a number exits 1');
+  assert.match(prJsonNoNumber.stderr, /Please specify a PR URL or PR number/, 'pr --json with no number asks for one instead of reading the flag');
+  const connectFlagFirst = spawn(['connect', '--token', 'abc', 'http://127.0.0.1:9']);
+  assert.equal(connectFlagFirst.status, 1, 'connect uses the URL after a flag');
+  assert.match(connectFlagFirst.stdout + connectFlagFirst.stderr, /Could not connect/);
   const commaFiles = spawn(['review', '--files', 'a.ts,b.ts', '--json']);
   assert.equal(commaFiles.status, 1, 'review --files a.ts,b.ts --json gets past validation and then fails outside a git repo');
   const loneDash = spawn(['review', '--diff', '-', '--json'], '');
