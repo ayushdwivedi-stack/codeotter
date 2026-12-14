@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **GitHub Action.** `uses: dharmeshgurnani/CodeOtter@v<version>` reviews each pull request with your own model key and keeps one scorecard comment, updated on every push. `codeotter pr --post-comment` now updates its own comment in place, `pr` takes `--fail-on-gate` and `--min-score`, and the comment ends with a CodeOtter link (`CODEOTTER_HIDE_ATTRIBUTION=1` removes it).
 - **The roadmap lives on the [GitHub project](https://github.com/users/dharmeshgurnani/projects/4).** `ROADMAP.md` is gone. Planned work, its priority and its status are tickets on the public CodeOtter Roadmap & Backlog board, and the README, CONTRIBUTING, the docs rules and the PR template point there.
 
 ## 0.11.6 (2026-12-13)

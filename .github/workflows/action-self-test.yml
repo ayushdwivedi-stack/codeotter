@@ -1,0 +1,105 @@
+name: Action self-test
+
+# Runs action.yml from this checkout with the CLI packed from this PR, against Ollama on the runner ($0).
+# It posts the scorecard comment on the PR and checks that there is exactly one.
+
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - tui/codeotter.ts
+      - .github/workflows/action-self-test.yml
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: action-self-test-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    # A fork's token is read-only, so it cannot post the comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OLLAMA_VERSION: v0.40.22
+      OLLAMA_SHA256: 6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2
+      OLLAMA_MODEL: qwen2.5-coder:0.5b
+      OLLAMA_HOST: 127.0.0.1:11434
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Pack the CLI from this PR
+        id: pack
+        run: |
+          set -euo pipefail
+          file="$(npm pack --pack-destination "$RUNNER_TEMP" --silent | tail -n 1)"
+          echo "version=file:${RUNNER_TEMP}/${file}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Ollama (pinned, checksum checked)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o ollama.tar.zst "https://github.com/ollama/ollama/releases/download/${OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+          echo "${OLLAMA_SHA256}  ollama.tar.zst" | sha256sum -c -
+          mkdir ollama
+          tar --zstd -xf ollama.tar.zst -C ollama
+          rm ollama.tar.zst
+          echo "${RUNNER_TEMP}/ollama/bin" >> "$GITHUB_PATH"
+
+      - name: Start Ollama and pull the model
+        run: |
+          set -euo pipefail
+          # A large context keeps the instructions at the top of the prompt; the default would cut them.
+          OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_NUM_PARALLEL=1 OLLAMA_KEEP_ALIVE=30m nohup ollama serve > "${RUNNER_TEMP}/ollama.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://${OLLAMA_HOST}/api/version"; then break; fi
+            sleep 1
+          done
+          ollama pull "$OLLAMA_MODEL" > /dev/null
+          echo "SELF_TEST_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Run the action from this checkout
+        uses: ./
+        with:
+          provider: ollama
+          model: ${{ env.OLLAMA_MODEL }}
+          version: ${{ steps.pack.outputs.version }}
+
+      - name: Check the scorecard comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          took=$(( $(date +%s) - SELF_TEST_START ))
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq '.[] | select(.body | startswith("<!-- codeotter:scores -->")) | "\(.id) \(.user.login) \(.html_url) updated \(.updated_at)"' \
+            > "${RUNNER_TEMP}/scorecards.txt"
+          count="$(wc -l < "${RUNNER_TEMP}/scorecards.txt")"
+          cat "${RUNNER_TEMP}/scorecards.txt"
+          echo "Action step: ${took}s with ${OLLAMA_MODEL} on Ollama ${OLLAMA_VERSION}"
+          {
+            echo "### Action self-test"
+            echo "- Model: \`${OLLAMA_MODEL}\` on Ollama ${OLLAMA_VERSION}"
+            echo "- Action step: ${took}s"
+            echo "- Scorecard comments: ${count}"
+            sed 's/^/  - /' "${RUNNER_TEMP}/scorecards.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$count" -ne 1 ]; then
+            echo "::error title=Action self-test::Expected exactly one scorecard comment, found ${count}."
+            exit 1
+          fi
+
+      - name: Show the Ollama log
+        if: failure()
+        run: tail -n 60 "${RUNNER_TEMP}/ollama.log" || true
