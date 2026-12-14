@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **The roadmap lives on the [GitHub project](https://github.com/users/dharmeshgurnani/projects/4).** `ROADMAP.md` is gone. Planned work, its priority and its status are tickets on the public CodeOtter Roadmap & Backlog board, and the README, CONTRIBUTING, the docs rules and the PR template point there.
+- **Every pull request and commit names its issue.** A required **Issue link** check fails a pull request whose body links no issue (`Closes #N` / `Refs #N`), whose title has no `#N`, or that has a commit without `#N`; Dependabot, `release/*` and the `no-issue` label are exempt. `pnpm install` installs a `commit-msg` hook that appends `(#N)` from a branch named `<type>/<N>-slug`, and `main` takes squash merges only (#191).
 
 ## 0.11.6 (2026-12-13)
 
