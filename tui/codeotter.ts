@@ -609,6 +609,100 @@ function formatMarkdownComment(result: LocalReview, _prUrl = "") {
   return lines.join("\n");
 }
 
+// --- `pr --post-comment`: one scores comment per PR, updated in place ---
+const SCORES_MARKER = "<!-- codeotter:scores -->";
+
+// What `pr --post-comment` posts: the scorecard, then the attribution line every
+// CodeOtter PR comment ends with (CODEOTTER_HIDE_ATTRIBUTION=1 leaves it out).
+// core/config.ts loads lazily, like the rest of core, so other commands never read it.
+async function prCommentBody(result: LocalReview, prUrl = ""): Promise<string> {
+  const { attribution } = await import("../core/config.ts");
+  return formatMarkdownComment(result, prUrl) + attribution();
+}
+
+// Runs gh with argv and optional stdin; a comment body always goes on stdin, never in argv.
+export type GhRunner = (args: string[], input?: string) => string;
+const ghRun: GhRunner = (args, input) =>
+  execFileSync("gh", args, { encoding: "utf8", input, maxBuffer: 50 * 1024 * 1024, stdio: ["pipe", "pipe", "inherit"] });
+
+// Host and owner/repo of a PR URL, checked before they reach gh argv; null when the URL is not a PR URL.
+function prLocation(prUrl: string): { host: string; repo: string } | null {
+  let url: URL;
+  try {
+    url = new URL(prUrl);
+  } catch {
+    return null;
+  }
+  const parts = /^\/([\w][\w.-]*)\/([\w][\w.-]*)\/pull\/\d+\/?$/.exec(url.pathname);
+  if (url.protocol !== "https:" || !parts || !/^[a-z0-9][a-z0-9.-]*$/i.test(url.hostname)) return null;
+  return { host: url.hostname.toLowerCase(), repo: `${parts[1]}/${parts[2]}` };
+}
+
+type IssueComment = { id: number; login: string; body: string };
+function issueCommentOf(json: string): IssueComment | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  const { id, login, body } = value as Record<string, unknown>;
+  return typeof id === "number" && typeof login === "string" && typeof body === "string" ? { id, login, body } : null;
+}
+
+// Updates the scores comment this token posted earlier, else creates one. Only a comment
+// that starts with the marker and was written by the same login is edited: a marker in
+// another account's comment (a person, or the CodeOtter server's app) is never touched.
+// When the token's login cannot be read, it creates a comment and edits nothing.
+function upsertScoresComment(pr: { number: number; url: string }, body: string, gh: GhRunner = ghRun): { action: "created" | "updated"; id: number; url: string } {
+  const where = prLocation(pr.url);
+  const hostArgs = where && where.host !== "github.com" ? ["--hostname", where.host] : [];
+  const repo = where ? where.repo : "{owner}/{repo}";
+  let viewer = "";
+  try {
+    viewer = gh(["api", ...hostArgs, "graphql", "-f", "query=query{viewer{login}}", "--jq", ".data.viewer.login"]).trim();
+  } catch {
+    viewer = "";
+  }
+  let target: IssueComment | null = null;
+  if (viewer) {
+    const listed = gh(["api", ...hostArgs, "--paginate", `repos/${repo}/issues/${pr.number}/comments?per_page=100`, "--jq", ".[] | {id, login: .user.login, body} | @json"]);
+    for (const line of listed.split("\n")) {
+      const comment = line.trim() ? issueCommentOf(line) : null;
+      if (!comment || !comment.body.trimStart().startsWith(SCORES_MARKER)) continue;
+      // REST names an app's account "<slug>[bot]" where GraphQL may leave the suffix off; app names cannot copy another account's login.
+      if (comment.login === viewer || comment.login === `${viewer}[bot]`) {
+        target = comment;
+        break;
+      }
+    }
+  } else {
+    console.error("Could not read the token's GitHub login, so a new scores comment is posted and no comment is edited.");
+  }
+  const saved = target
+    ? gh(["api", ...hostArgs, "--method", "PATCH", `repos/${repo}/issues/comments/${target.id}`, "--input", "-"], JSON.stringify({ body }))
+    : gh(["api", ...hostArgs, "--method", "POST", `repos/${repo}/issues/${pr.number}/comments`, "--input", "-"], JSON.stringify({ body }));
+  let reply: unknown = null;
+  try {
+    reply = JSON.parse(saved);
+  } catch {
+    reply = null;
+  }
+  const fields = reply && typeof reply === "object" ? (reply as Record<string, unknown>) : {};
+  const id = typeof fields.id === "number" ? fields.id : target ? target.id : 0;
+  return { action: target ? "updated" : "created", id, url: typeof fields.html_url === "string" ? fields.html_url : pr.url };
+}
+
+// The --fail-on-gate / --min-score check shared by `ci`, `review --fail-on-gate` and `pr --fail-on-gate`.
+// Gates come only from a System One model; without one, this is the Quality check.
+function gateFailures(result: LocalReview, minScore: number): string[] {
+  const failures: string[] = [];
+  if (result.scores.quality < minScore) failures.push(`Quality score (${result.scores.quality}) is below minimum threshold (${minScore})`);
+  for (const g of result.gates) if (!g.pass) failures.push(`Gate failed: ${g.label} (${g.explanation})`);
+  return failures;
+}
+
 // --- MCP (Model Context Protocol) Server Mode ---
 function startMcpServer(options: { url?: string | null; org?: string | null; local?: boolean } = {}) {
   // The client closed the pipe (EPIPE): nothing left to answer, leave quietly.
@@ -1081,14 +1175,11 @@ async function main() {
 
       // CI gate enforcement
       if (flags.failOnGate || command === "ci") {
-        const failedGates = result.gates.filter((g) => !g.pass);
-        const lowScore = result.scores.quality < flags.minScore;
-
-        if (failedGates.length > 0 || lowScore) {
+        const failures = gateFailures(result, flags.minScore);
+        if (failures.length > 0) {
           if (!flags.json) {
             console.error(`${c.red}${c.bold}❌ CI Merge Gate Check Failed:${c.reset}`);
-            if (lowScore) console.error(`  • Quality score (${result.scores.quality}) is below minimum threshold (${flags.minScore})`);
-            for (const g of failedGates) console.error(`  • Gate failed: ${g.label} (${g.explanation})`);
+            for (const line of failures) console.error(`  • ${line}`);
           }
           process.exitCode = 1;
           return;
@@ -1128,13 +1219,24 @@ async function main() {
       }
 
       if (flags.postComment) {
-        const markdown = formatMarkdownComment(result, pr.url);
-        execFileSync("gh", ["pr", "comment", prRef, "--body", markdown], { stdio: flags.json ? ["inherit", "pipe", "inherit"] : "inherit" });
-        const postedLine = `${c.green}✅ Posted scorecard comment to PR #${pr.number}${c.reset}`;
+        const saved = upsertScoresComment(pr, await prCommentBody(result, pr.url));
+        const postedLine = `${c.green}✅ ${saved.action === "updated" ? "Updated scorecard comment on" : "Posted scorecard comment to"} PR #${pr.number}: ${saved.url}${c.reset}`;
         if (flags.json) {
           console.error(postedLine);
         } else {
           console.log(postedLine);
+        }
+      }
+
+      // Checked after the comment is posted, so a PR that fails the check still gets its scorecard.
+      if (flags.failOnGate) {
+        const failures = gateFailures(result, flags.minScore);
+        if (failures.length > 0) {
+          if (!flags.json) {
+            console.error(`${c.red}${c.bold}❌ CI Merge Gate Check Failed:${c.reset}`);
+            for (const line of failures) console.error(`  • ${line}`);
+          }
+          process.exitCode = 1;
         }
       }
     } catch (err) {
@@ -1154,7 +1256,7 @@ async function main() {
   process.exit(2);
 }
 
-export { computeBlastRadius, formatMarkdownComment, getGitDiff, parseDiff, getLocalGuidelines, getRepoRoot, resolveModelConfig, requestLlm, runReview };
+export { computeBlastRadius, formatMarkdownComment, gateFailures, getGitDiff, parseDiff, getLocalGuidelines, getRepoRoot, prCommentBody, prLocation, resolveModelConfig, requestLlm, runReview, SCORES_MARKER, upsertScoresComment };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main().catch((err: Error) => {
   console.error(`${c.red}Fatal: ${err.message}${c.reset}`);

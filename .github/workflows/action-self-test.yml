@@ -1,0 +1,119 @@
+name: Action self-test
+
+# Runs action.yml from this checkout with the CLI packed from this PR, against a stub model on Ollama's address ($0).
+# It posts the scorecard comment on the PR and checks that there is exactly one.
+
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - tui/codeotter.ts
+      - .github/workflows/action-self-test.yml
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: action-self-test-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    # A fork's token is read-only, so it cannot post the comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OLLAMA_MODEL: codeotter-self-test
+      OLLAMA_HOST: 127.0.0.1:11434
+    steps:
+      # Checked out under src/: the review runs outside the repository, so this repository's AGENTS.md stays out of the prompt.
+      - uses: actions/checkout@v7
+        with:
+          path: src
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Pack the CLI from this PR
+        id: pack
+        working-directory: src
+        run: |
+          set -euo pipefail
+          file="$(npm pack --pack-destination "$RUNNER_TEMP" --silent | tail -n 1)"
+          echo "version=file:${RUNNER_TEMP}/${file}" >> "$GITHUB_OUTPUT"
+
+      # The self-test checks the action's wiring (pack, run the CLI, post exactly one scorecard comment), not model quality:
+      # a stub on Ollama's address answers every chat completion with a fixed, valid review, so the run takes seconds.
+      - name: Start a stub model server
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/stub-model.mjs" <<'JS'
+          import { createServer } from "node:http";
+          const review = {
+            summary: "Action self-test: a stub model answered this review.",
+            verdict: "comment",
+            scores: { quality: 80, correctness_risk: 20, test_coverage: 70, readability: 80, pr_hygiene: 80, blast_radius: 20 },
+            findings: [],
+            walkthrough: [],
+          };
+          createServer((req, res) => {
+            let body = "";
+            req.on("data", (d) => { body += d; });
+            req.on("end", () => {
+              console.log(`${req.method} ${req.url} ${body.length} bytes`);
+              if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) { res.writeHead(404).end(); return; }
+              res.writeHead(200, { "content-type": "application/json" });
+              res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(review) } }] }));
+            });
+          }).listen(11434, "127.0.0.1");
+          JS
+          nohup node "${RUNNER_TEMP}/stub-model.mjs" > "${RUNNER_TEMP}/stub-model.log" 2>&1 &
+          for _ in $(seq 1 20); do
+            if curl -s -o /dev/null "http://${OLLAMA_HOST}/"; then break; fi
+            sleep 0.5
+          done
+          home="${RUNNER_TEMP}/codeotter-home"
+          mkdir -p "$home"
+          echo "CODEOTTER_HOME=${home}" >> "$GITHUB_ENV"
+          echo "SELF_TEST_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Run the action from this checkout
+        uses: ./src
+        with:
+          provider: ollama
+          model: ${{ env.OLLAMA_MODEL }}
+          version: ${{ steps.pack.outputs.version }}
+
+      - name: Check the scorecard comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          took=$(( $(date +%s) - SELF_TEST_START ))
+          # Only the action's own comments: the CodeOtter server reviewing this repository posts a scorecard too.
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- codeotter:scores -->"))) | "\(.id) \(.user.login) \(.html_url) updated \(.updated_at)"' \
+            > "${RUNNER_TEMP}/scorecards.txt"
+          count="$(wc -l < "${RUNNER_TEMP}/scorecards.txt")"
+          cat "${RUNNER_TEMP}/scorecards.txt"
+          echo "Action step: ${took}s against the stub model"
+          {
+            echo "### Action self-test"
+            echo "- Model: stub on ${OLLAMA_HOST}"
+            echo "- Action step: ${took}s"
+            echo "- Scorecard comments: ${count}"
+            sed 's/^/  - /' "${RUNNER_TEMP}/scorecards.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$count" -ne 1 ]; then
+            echo "::error title=Action self-test::Expected exactly one scorecard comment, found ${count}."
+            exit 1
+          fi
+
+      - name: Show the stub model log
+        if: always()
+        run: cat "${RUNNER_TEMP}/stub-model.log" || true
