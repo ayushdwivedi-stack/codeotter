@@ -1,0 +1,29 @@
+#!/bin/sh
+# Every commit names its GitHub issue (#N). Installed by `pnpm install` (core.hooksPath=.githooks).
+# On a branch named <type>/<N>-slug, (#N) is appended to the subject when missing.
+# Exempt: merge, fixup and squash commits, and release/* or dependabot/* branches.
+
+msg_file="$1"
+subject=$(sed -n '/^[^#]/{p;q;}' "$msg_file")
+
+case "$subject" in
+  "Merge "* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+grep -v '^#' "$msg_file" | grep -Eq '#[0-9]+' && exit 0
+
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
+case "$branch" in
+  release/* | dependabot/*) exit 0 ;;
+esac
+
+n=$(printf '%s\n' "$branch" | sed -nE 's#^[^/]+/([0-9]+)([-_].*)?$#\1#p')
+if [ -n "$n" ]; then
+  tmp="$msg_file.tmp"
+  awk -v ref=" (#$n)" 'done != 1 && /^[^#]/ { sub(/[ \t]+$/, ""); print $0 ref; done = 1; next } { print }' "$msg_file" > "$tmp" && mv "$tmp" "$msg_file"
+  exit 0
+fi
+
+echo "commit-msg: no issue number. Mention #N in the message, or branch as <type>/<N>-slug (e.g. fix/165-context-size)." >&2
+echo "commit-msg: see CONTRIBUTING.md > Issues, branches and commits." >&2
+exit 1

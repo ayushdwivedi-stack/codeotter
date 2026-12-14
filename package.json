@@ -47,7 +47,8 @@
     "test:watch": "node --test --test-concurrency=4 --watch \"test/*.test.ts\"",
     "test:coverage": "node --test --test-concurrency=4 --experimental-test-coverage --test-coverage-include=\"core/**\" --test-coverage-include=\"tui/**\" \"test/*.test.ts\"",
     "test:e2e": "npm --prefix web run test:e2e",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "prepare": "node -e \"try{process.getBuiltinModule('child_process').execSync('git config core.hooksPath .githooks',{stdio:'ignore'})}catch{}\""
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
