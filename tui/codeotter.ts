@@ -905,9 +905,11 @@ async function main() {
   // that expanded to nothing silently skipped the work. A whitespace-only value counts as empty:
   // `Number(" ")` is 0, which would disable every quality gate. Flags where "" means "not given"
   // (for example `--model "$MODEL"`) leave it off.
+  // A flag given more than once takes its last value, whichever spelling comes last (`--base` or
+  // `-b`), as git does: `ci $CODEOTTER_FLAGS --min-score 90` overrides a `--min-score` in the
+  // variable, and only the value used is checked.
   function flagValue(name: string, alias: string | null = null, refuseEmpty = false): string | null {
-    let i = argv.indexOf(name);
-    if (i === -1 && alias) i = argv.indexOf(alias);
+    const i = Math.max(argv.lastIndexOf(name), alias ? argv.lastIndexOf(alias) : -1);
     if (i === -1) return null;
     const value = argv[i + 1];
     if (value === undefined || (value.startsWith("-") && value !== "-") || (refuseEmpty && value.trim() === "")) {

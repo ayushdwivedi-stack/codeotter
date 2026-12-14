@@ -81,6 +81,18 @@ try {
   const notNumber = spawn(['--min-score', 'abc']);
   assert.equal(notNumber.status, 2, '--min-score abc exits 2');
   assert.match(notNumber.stderr, /--min-score/);
+  // A flag given twice uses its last value, and that value is the one checked (#188).
+  const lastInvalid = spawn(['review', '--diff', emptyDiff, '--min-score', '50', '--min-score', '500']);
+  assert.equal(lastInvalid.status, 2, 'the last --min-score is the one used and checked');
+  assert.match(lastInvalid.stderr, /got "500"/);
+  const lastValid = spawn(['review', '--diff', emptyDiff, '--min-score', '500', '--min-score', '50']);
+  assert.equal(lastValid.status, 0, 'a later value overrides an earlier one');
+  const lastMissing = spawn(['review', '--diff', emptyDiff, '--min-score', '50', '--min-score']);
+  assert.equal(lastMissing.status, 2, 'a last --min-score without a value exits 2');
+  assert.match(lastMissing.stderr, /Missing value for --min-score/);
+  const aliasLast = spawn(['ci', '--base', 'main', '-b', '']);
+  assert.equal(aliasLast.status, 2, '-b after --base is the one used');
+  assert.equal(aliasLast.stderr.trim(), 'Missing value for --base');
   const outOfRange = spawn(['ci', '--min-score', '150', '--diff', emptyDiff]);
   assert.equal(outOfRange.status, 2, '--min-score 150 exits 2');
   assert.match(outOfRange.stderr, /0 to 100/);
