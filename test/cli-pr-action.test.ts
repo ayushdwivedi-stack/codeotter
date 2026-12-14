@@ -4,6 +4,7 @@
 // U1-U8: upsertScoresComment against a fake gh that records argv and stdin. L1: prLocation. G1: gateFailures. A1: prCommentBody
 // and CODEOTTER_HIDE_ATTRIBUTION=1. P1-P3 (not on Windows): the real CLI with a fake `gh` first on PATH and a local
 // OpenAI-compatible server, in a throwaway home and repository; the provider key is passed only in OPENAI_API_KEY.
+// T1: askModel gives a model server on this machine (Ollama on the self-test runner) 900 s per call and a remote API 180 s.
 // Nothing here leaves the machine.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
@@ -329,4 +330,24 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+// T1: Ollama on a CI runner runs on the CPU, so a model server on this machine gets the 900 s the bundled local models get; a remote
+// endpoint keeps 180 s. The signal is already aborted, so fetch rejects at once and nothing is sent.
+test("askModel: a model server on this machine gets 900 s, a remote endpoint 180 s", async () => {
+  const { askModel } = await import("../core/models.ts");
+  const seen: number[] = [];
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms: number) => {
+    seen.push(ms);
+    return timeout.call(AbortSignal, ms);
+  };
+  try {
+    for (const baseUrl of ["http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "https://api.openai.com/v1"]) {
+      await assert.rejects(askModel("hi", { provider: "openai", api: "openai", baseUrl, model: "m", apiKey: "k", source: "env", signal: AbortSignal.abort() }));
+    }
+  } finally {
+    AbortSignal.timeout = timeout;
+  }
+  assert.deepEqual(seen, [900000, 900000, 180000]);
 });
