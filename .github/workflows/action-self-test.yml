@@ -95,8 +95,9 @@ jobs:
         run: |
           set -euo pipefail
           took=$(( $(date +%s) - SELF_TEST_START ))
+          # Only the action's own comments: the CodeOtter server reviewing this repository posts a scorecard too.
           gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.body | startswith("<!-- codeotter:scores -->")) | "\(.id) \(.user.login) \(.html_url) updated \(.updated_at)"' \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- codeotter:scores -->"))) | "\(.id) \(.user.login) \(.html_url) updated \(.updated_at)"' \
             > "${RUNNER_TEMP}/scorecards.txt"
           count="$(wc -l < "${RUNNER_TEMP}/scorecards.txt")"
           cat "${RUNNER_TEMP}/scorecards.txt"
