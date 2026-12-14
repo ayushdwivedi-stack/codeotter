@@ -1,0 +1,22 @@
+name: Task
+description: Docs, refactor, tests, CI or other work that is not a bug or a feature
+labels: ["type:chore", "status:triage", "priority:low"]
+projects: ["dharmeshgurnani/4"]
+body:
+  - type: markdown
+    attributes:
+      value: "Pull requests start here: open the issue, then link it from the PR with `Closes #<this issue>`. See [CONTRIBUTING.md](https://github.com/dharmeshgurnani/codeotter/blob/main/CONTRIBUTING.md)."
+  - type: textarea
+    id: what
+    attributes:
+      label: What and why
+      description: "What changes, and what it fixes or makes easier."
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots (optional)
+      description: "Drag images here."
+    validations:
+      required: false
