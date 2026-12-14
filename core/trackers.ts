@@ -1,6 +1,7 @@
 // Issue trackers: Jira and Linear tickets named by a pull request (title, branch, description), fetched as linked issues.
 // The Jira server and both credentials come only from settings (Settings → System → Issue trackers), never from the PR.
 import { store } from "./store.ts";
+import { guardedFetch } from "./outbound.ts";
 import type { LinkedIssue } from "./context.ts";
 
 export interface JiraSetting { url: string; email: string; token: string; projects: string[] }
@@ -98,7 +99,7 @@ export function adfToText(node: unknown): string {
 
 // fetch with a timeout and no redirects followed: credentials only ever reach the configured address.
 async function call(url: string, init: RequestInit): Promise<unknown> {
-  const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const res = await guardedFetch(`tracker:${new URL(url).host}`, new URL(url).host, url, { ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (res.status >= 300 && res.status < 400) throw new Error(`${new URL(url).host} answered with a redirect; set the address it redirects to`);
   const text = await res.text();
   if (!res.ok) throw Object.assign(new Error(`${new URL(url).host} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`), { status: res.status });

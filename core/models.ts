@@ -4,6 +4,7 @@ import { ENV_DEFAULTS, LOCAL, modelReady, PROVIDERS, S1_PROVIDERS } from "./prov
 import { ensureSidecar } from "./local-models.ts";
 import { refusesTemperature } from "./sampling.ts";
 import { store } from "./store.ts";
+import { guardedFetch } from "./outbound.ts";
 import type { LocalModel } from "./local-models.ts";
 
 // System One: typed questions in, typed answers out (POST /v1/systemone with `state` + `questions`).
@@ -68,7 +69,7 @@ export async function askSystemOne(state: S1State, questions: S1Questions, c: S1
     }
     return answers;
   }
-  const res = await fetch(`${base}/v1/systemone`, {
+  const res = await guardedFetch(`s1:${c.provider}`, S1_PROVIDERS[c.provider]?.label || c.provider, `${base}/v1/systemone`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json", ...(c.apiKey ? { authorization: `Bearer ${c.apiKey}` } : {}) },
     body: JSON.stringify({ model: c.model, state, questions }),
@@ -137,7 +138,7 @@ export async function askModel(prompt: string, c: LlmConfig): Promise<string> {
   if (!c.local && !c.apiKey && !PROVIDERS[c.provider]?.noKey && !/localhost|127\.0\.0\.1/.test(c.baseUrl)) throw new Error(`No API key for ${PROVIDERS[c.provider]?.label || c.provider}: open Settings`);
   const base = c.local ? `http://127.0.0.1:${await ensureSidecar(c.local)}/v1` : c.baseUrl.replace(/\/+$/, "");
   const send = async (url: string, init: RequestInit): Promise<Response> => {
-    try { return await fetch(url, init); } catch (e) { throw unreachable(e, c.local?.label || PROVIDERS[c.provider]?.label || c.provider, base, c.provider); }
+    try { return await guardedFetch(`llm:${c.provider}`, c.local?.label || PROVIDERS[c.provider]?.label || c.provider, url, init); } catch (e) { throw unreachable(e, c.local?.label || PROVIDERS[c.provider]?.label || c.provider, base, c.provider); }
   };
   if (c.api === "codereviewer") {
     // No chat endpoint: the test sends one hunk through /v1/review and reports the comment.
