@@ -72,7 +72,23 @@ jobs:
           ollama pull "$OLLAMA_BASE_MODEL" > /dev/null
           # Generation runs at about 11 tokens a second, and the 0.5b model can ramble past 2,000 tokens: cap the answer so
           # reading the prompt (about 2 minutes) plus writing it (under 2 minutes) fits in one 300 s call.
-          printf 'FROM %s\nPARAMETER num_predict 1280\n' "$OLLAMA_BASE_MODEL" > "${RUNNER_TEMP}/Modelfile"
+          # The cap alone cut the JSON short (run 49231527373), so the template repeats the short-answer request at the end of
+          # the user turn, where a 0.5b model still sees it. The rest of the template is the base model's ChatML format.
+          printf 'FROM %s\n' "$OLLAMA_BASE_MODEL" > "${RUNNER_TEMP}/Modelfile"
+          cat >> "${RUNNER_TEMP}/Modelfile" <<'MODELFILE'
+          PARAMETER num_predict 1280
+          SYSTEM """You are a code reviewer. You answer with one short JSON object and nothing else."""
+          TEMPLATE """{{ if .System }}<|im_start|>system
+          {{ .System }}<|im_end|>
+          {{ end }}{{ range .Messages }}{{ if eq .Role "user" }}<|im_start|>user
+          {{ .Content }}
+
+          Reply now with the JSON object only, and keep it short: a summary of 2 sentences, the verdict, all six scores as whole numbers (quality, correctness_risk, test_coverage, readability, pr_hygiene, blast_radius), at most 3 findings with a detail of 1 sentence and no suggestion field, and a walkthrough of at most 5 files.<|im_end|>
+          {{ else if eq .Role "assistant" }}<|im_start|>assistant
+          {{ .Content }}<|im_end|>
+          {{ end }}{{ end }}<|im_start|>assistant
+          """
+          MODELFILE
           ollama create "$OLLAMA_MODEL" -f "${RUNNER_TEMP}/Modelfile" > /dev/null
           # The runner's CPU reads the prompt at about 70 to 300 tokens a second, and Node's fetch waits at most 300 s for an answer.
           # So the review gets the smallest diff budget (30,000 characters), 3 findings at most and no second (reflect) call.
@@ -104,7 +120,7 @@ jobs:
           echo "Action step: ${took}s with ${OLLAMA_BASE_MODEL} on Ollama ${OLLAMA_VERSION}"
           {
             echo "### Action self-test"
-            echo "- Model: \`${OLLAMA_BASE_MODEL}\` (num_predict 1280) on Ollama ${OLLAMA_VERSION}"
+            echo "- Model: \`${OLLAMA_BASE_MODEL}\` (num_predict 1280, short-answer reminder) on Ollama ${OLLAMA_VERSION}"
             echo "- Action step: ${took}s"
             echo "- Scorecard comments: ${count}"
             sed 's/^/  - /' "${RUNNER_TEMP}/scorecards.txt"
