@@ -21,6 +21,35 @@ The suite needs Docker and `.pb/pocketbase` (`.pb/pocketbase.exe` on Windows), o
 
 It covers each provider on its own and all three together, including real self-hosted OAuth, token isolation, identical repository names, fork PRs, comment upserts and both storage modes. GitHub CLI and OAuth responses are fixtures; real GitHub OAuth credentials are not used.
 
+## Outbound limits
+
+Every call to a git server, model provider or issue tracker goes through `core/outbound.ts`, keyed by service:
+
+| Key | Service |
+| --- | --- |
+| `github` | GitHub REST and the `gh` CLI |
+| `<kind>:<origin>` | Forgejo, Gitea, GitLab, Bitbucket, Bitbucket Data Center, Azure DevOps (e.g. `gitlab:https://gitlab.com`) |
+| `llm:<provider>` | The language model provider |
+| `s1:<provider>` | The System One provider |
+| `tracker:<host>` | Jira or Linear |
+
+Per key:
+
+- **Rate limits**: a `Retry-After` answer (403, 429, 503) or a spent `X-RateLimit-Remaining` / `RateLimit-Remaining` holds later calls until the reset. A wait longer than `maxWaitMs` fails at once with `<service> rate limit: try again in N s`; the review queue retries later.
+- **Circuit breaker**: `failures` consecutive 5xx, 429, network errors or time-outs open it, and calls fail at once with `<service> is failing` for `coolMs`. Then one call goes through: success closes it, failure reopens it. A 4xx answer means the service is up.
+- **Spacing**: request starts at least `minGapMs` apart.
+
+Defaults: `minGapMs: 0`, `failures: 5`, `coolMs: 30000`, `maxWaitMs: 60000`. To limit a service, add a row to `LIMITS` in `core/outbound.ts`, by full key or by family:
+
+```ts
+const LIMITS: Record<string, Partial<Limit>> = {
+  tracker: { minGapMs: 250 },                    // every Jira and Linear host
+  "gitlab:https://gitlab.example.com": { failures: 3, coolMs: 60_000 },
+};
+```
+
+New outbound code uses `guardedFetch(key, label, url, init)`, or `guarded(key, label, call, judge, judgeError)` for anything that is not `fetch`.
+
 ## Contributing to these docs
 
 These pages live in [`dharmeshgurnani/codeotter-docs`](https://github.com/dharmeshgurnani/codeotter-docs) under `content/docs`. Every page has an **Edit on GitHub** link, and pull requests are welcome.

@@ -4,6 +4,7 @@ import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
 import { secretMatches } from "./forges.ts";
 import { APP_URL, FORGE_API, FORGES, IS_SERVER, PORT, REPO_RE } from "./config.ts";
 import { store } from "./store.ts";
+import { guardedFetch } from "./outbound.ts";
 import { createGitHubAppJwt, forgeId, forgeOf, forgetGithubRepos, ghEnv, isForgeRepo, nativeRepo, normalizeForgePr, openPrs, repos } from "./git.ts";
 import { effectiveRules, reviewConfig } from "./context.ts";
 import { skipReason } from "./repo-rules.ts";
@@ -307,13 +308,13 @@ export async function redeliverGitHubFailures() {
   if (!app?.id || !app?.pem || !app?.webhookSecret) return;
   const since = (await store.getSetting("webhookStatus"))?.github?.at || Date.now() - 24 * 3600e3;
   const headers = { authorization: `Bearer ${createGitHubAppJwt(app.id, app.pem)}`, accept: "application/vnd.github+json", "user-agent": "CodeOtter" };
-  const r = await fetch("https://api.github.com/app/hook/deliveries?per_page=100", { headers, signal: AbortSignal.timeout(10000) });
+  const r = await guardedFetch("github", "GitHub", "https://api.github.com/app/hook/deliveries?per_page=100", { headers, signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`deliveries ${r.status}`);
   const list: GitHubDelivery[] = await r.json().then((x) => (Array.isArray(x) ? x : []));
   const rows = list.filter((d) => d.event === "pull_request" && !d.redelivery && Date.parse(d.delivered_at) > since && !(d.status_code >= 200 && d.status_code < 300));
   let n = 0;
   for (const d of rows) {
-    const a = await fetch(`https://api.github.com/app/hook/deliveries/${encodeURIComponent(d.id)}/attempts`, { method: "POST", headers, signal: AbortSignal.timeout(10000) });
+    const a = await guardedFetch("github", "GitHub", `https://api.github.com/app/hook/deliveries/${encodeURIComponent(d.id)}/attempts`, { method: "POST", headers, signal: AbortSignal.timeout(10000) });
     if (a.ok) n++;
   }
   if (n) console.log(`[webhook github] asked GitHub to redeliver ${n} failed pull_request deliveries`);
