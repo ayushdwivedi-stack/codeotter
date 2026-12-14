@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **GitHub Action.** `uses: dharmeshgurnani/CodeOtter@v<version>` reviews each pull request with your own model key and keeps one scorecard comment, updated on every push. `codeotter pr --post-comment` now updates its own comment in place, `pr` takes `--fail-on-gate` and `--min-score`, and the comment ends with a CodeOtter link (`CODEOTTER_HIDE_ATTRIBUTION=1` removes it).
-- **A model server on this machine gets 15 minutes per call instead of 3.** With a `localhost` or `127.0.0.1` base URL, for example Ollama, a long diff on a CPU timed out after 180 s. It now gets the 900 s that the bundled local models get. A hosted API keeps 180 s.
+- **A model server on this machine gets 5 minutes per call instead of 3.** With a `localhost` or `127.0.0.1` base URL, for example Ollama, a long diff on a CPU timed out after 180 s. Now a call can take up to 5 minutes, the most Node's fetch waits for an answer. A hosted API keeps 180 s.
 - **The roadmap lives on the [GitHub project](https://github.com/users/dharmeshgurnani/projects/4).** `ROADMAP.md` is gone. Planned work, its priority and its status are tickets on the public CodeOtter Roadmap & Backlog board, and the README, CONTRIBUTING, the docs rules and the PR template point there.
 - **Every pull request and commit names its issue.** A required **Issue link** check fails a pull request whose body links no issue (`Closes #N` / `Refs #N`), whose title has no `#N`, or that has a commit without `#N`; Dependabot, `release/*` and the `no-issue` label are exempt. `pnpm install` installs a `commit-msg` hook that appends `(#N)` from a branch named `<type>/<N>-slug`, and `main` takes squash merges only (#191).
 

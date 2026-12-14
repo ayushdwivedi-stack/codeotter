@@ -170,7 +170,8 @@ export async function askModel(prompt: string, c: LlmConfig): Promise<string> {
     headers: { "content-type": "application/json", ...(c.apiKey ? { authorization: `Bearer ${c.apiKey}` } : {}) },
     body: JSON.stringify({ model: c.model, ...(claude4Plus ? { max_tokens: 16000 } : {}), ...(refusesTemperature(c.model) ? {} : { temperature: c.temperature ?? 0.2 }), messages: [{ role: "user", content: prompt }] }),
     // A model server on this machine (Ollama on a laptop or a CI runner) runs on the CPU like the bundled local models, so a long
-    // diff can take minutes: give it their 900 s. A remote endpoint keeps 180 s.
+    // diff can take minutes: give it their 900 s. Node's fetch still stops waiting for the response headers after 300 s (undici's
+    // headersTimeout), so in practice such a call gets 5 minutes. A remote endpoint keeps 180 s.
     signal: withAbort(c.signal, c.local || /localhost|127\.0\.0\.1/.test(c.baseUrl) ? 900000 : 180000),
   });
   if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text()).slice(0, 300)}`);

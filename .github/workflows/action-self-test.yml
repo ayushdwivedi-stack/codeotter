@@ -30,8 +30,10 @@ jobs:
       OLLAMA_MODEL: qwen2.5-coder:0.5b
       OLLAMA_HOST: 127.0.0.1:11434
     steps:
+      # Checked out under src/: the review runs outside the repository, so this repository's AGENTS.md stays out of the prompt.
       - uses: actions/checkout@v7
         with:
+          path: src
           persist-credentials: false
 
       - uses: actions/setup-node@v7
@@ -40,6 +42,7 @@ jobs:
 
       - name: Pack the CLI from this PR
         id: pack
+        working-directory: src
         run: |
           set -euo pipefail
           file="$(npm pack --pack-destination "$RUNNER_TEMP" --silent | tail -n 1)"
@@ -66,10 +69,16 @@ jobs:
             sleep 1
           done
           ollama pull "$OLLAMA_MODEL" > /dev/null
+          # The runner's CPU reads the prompt at about 70 to 300 tokens a second, and Node's fetch waits at most 300 s for an answer.
+          # So the review gets the smallest diff budget (30,000 characters), 3 findings at most and no second (reflect) call.
+          home="${RUNNER_TEMP}/codeotter-home"
+          mkdir -p "$home"
+          echo '{"review":{"diffChars":30000,"maxFindings":3,"reflectMin":0}}' > "${home}/config.json"
+          echo "CODEOTTER_HOME=${home}" >> "$GITHUB_ENV"
           echo "SELF_TEST_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Run the action from this checkout
-        uses: ./
+        uses: ./src
         with:
           provider: ollama
           model: ${{ env.OLLAMA_MODEL }}

@@ -115,7 +115,7 @@ Then add the key as a repository secret named `ANTHROPIC_API_KEY` (Settings → 
 
 - Pull requests from forks and Dependabot get no secrets. Then the action writes a notice, skips the review and the check stays green.
 - It runs on `pull_request` events only. Other events fail the step with one line.
-- With `provider: ollama` there is no key: start an Ollama server in an earlier step or set `base-url`. The [self-test workflow](.github/workflows/action-self-test.yml) shows one way.
+- With `provider: ollama` there is no key: start an Ollama server in an earlier step or set `base-url`. The [self-test workflow](.github/workflows/action-self-test.yml) shows one way. Each model call must answer within 5 minutes. On the runner's CPU that fits only a small diff, so for bigger pull requests use a hosted provider or an Ollama server with a GPU.
 - It needs Node 22.18 or later. When the runner has an older Node, the action installs Node 22.
 
 **What leaves the runner.** The pull request's diff, title and description, and the repository's `AGENTS.md` / `CLAUDE.md`, go to the provider you choose. With an Ollama server on the runner, they stay on the runner. No telemetry. The action's network calls are the npm registry (to install `codeotter`), the GitHub API (to read the pull request and its diff, and to read and write the scorecard comment), your model provider and, only when the runner's Node is older than 22.18, the Node download by `actions/setup-node`.
