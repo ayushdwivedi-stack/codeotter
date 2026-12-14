@@ -1,0 +1,68 @@
+name: Issue link
+
+# Every pull request is tied to a GitHub issue and every commit in it says which one.
+# Exempt: Dependabot, release/* branches, and PRs labelled `no-issue`.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  issue-link:
+    name: Issue link
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const labels = pr.labels.map((l) => l.name);
+
+            if (pr.user.login === 'dependabot[bot]') return core.notice('Dependabot PR: exempt.');
+            if (pr.head.ref.startsWith('release/')) return core.notice('Release branch: exempt.');
+            if (labels.includes('no-issue')) return core.notice('Labelled no-issue: exempt.');
+
+            const errors = [];
+            const ref = /#(\d+)\b/;
+            const linkRe = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s+#(\d+)\b/gi;
+
+            // 1. The body links at least one issue (not a pull request).
+            const linked = [...(pr.body || '').matchAll(linkRe)].map((m) => Number(m[1]));
+            const issues = [];
+            for (const n of new Set(linked)) {
+              try {
+                const { data } = await github.rest.issues.get({ owner, repo, issue_number: n });
+                if (data.pull_request) errors.push(`#${n} is a pull request, not an issue.`);
+                else issues.push(n);
+              } catch {
+                errors.push(`#${n} does not exist in ${owner}/${repo}.`);
+              }
+            }
+            if (!linked.length) errors.push('PR body links no issue. Add "Closes #N" (or Fixes / Resolves / Refs #N).');
+
+            // 2. The title carries the issue number.
+            if (!ref.test(pr.title)) errors.push(`PR title has no issue number. End it with (#${issues[0] ?? 'N'}).`);
+
+            // 3. Every non-merge commit mentions an issue.
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
+            for (const c of commits) {
+              if (c.parents.length > 1) continue;
+              const subject = c.commit.message.split('\n')[0];
+              if (!ref.test(c.commit.message)) errors.push(`Commit ${c.sha.slice(0, 7)} "${subject}" has no #N.`);
+            }
+
+            if (errors.length) {
+              core.summary.addHeading('Issue link check failed', 3).addList(errors);
+              core.summary.addRaw('Branch as <type>/<N>-slug and run pnpm install once: the commit-msg hook adds (#N) for you. See CONTRIBUTING.md.');
+              await core.summary.write();
+              core.setFailed(errors.join('\n'));
+            } else {
+              core.notice(`Linked to ${issues.map((n) => '#' + n).join(', ')}; ${commits.length} commit(s) checked.`);
+            }

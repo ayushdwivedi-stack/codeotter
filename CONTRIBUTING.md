@@ -13,6 +13,17 @@ Read `AGENTS.md` first; it holds the product and engineering rules this project 
 - A bug fix adds a regression test that fails without the fix.
 - Pull requests that add or change behaviour without tests are not merged.
 
+## Issues, branches and commits
+
+Every change starts from a GitHub issue on [the project board](https://github.com/users/dharmeshgurnani/projects/4). Open one first if none exists.
+
+- Branch as `<type>/<issue>-<slug>`, for example `fix/165-context-size` or `feat/183-coolify-deploy`.
+- Every commit message names its issue as `#N`. `pnpm install` sets `core.hooksPath` to `.githooks`, whose `commit-msg` hook appends ` (#N)` from the branch name when the message has none, and refuses the commit on a branch without a number. Merge, `fixup!` and `squash!` commits are exempt.
+- Move the issue to **In progress** on the board when you start and to **In review** when the pull request opens; merging with `Closes #N` closes it.
+
 ## Pull requests
 
 - Open a pull request; the project reviews its own pull requests with itself.
+- The body links the issue (`Closes #N`, `Fixes #N`, `Resolves #N`, or `Refs #N` when it does not finish the issue), and the title ends with `(#N)`.
+- The required **Issue link** check enforces both, plus `#N` in every non-merge commit. Exempt: Dependabot, `release/*` branches, and pull requests an owner labels `no-issue`.
+- `main` takes squash merges only, so each commit on `main` is one pull request carrying its issue number.
