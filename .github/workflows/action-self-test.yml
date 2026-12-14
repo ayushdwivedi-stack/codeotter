@@ -1,6 +1,6 @@
 name: Action self-test
 
-# Runs action.yml from this checkout with the CLI packed from this PR, against Ollama on the runner ($0).
+# Runs action.yml from this checkout with the CLI packed from this PR, against a stub model on Ollama's address ($0).
 # It posts the scorecard comment on the PR and checks that there is exactly one.
 
 on:
@@ -23,11 +23,8 @@ jobs:
     # A fork's token is read-only, so it cannot post the comment.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     env:
-      OLLAMA_VERSION: v0.40.22
-      OLLAMA_SHA256: 6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2
-      OLLAMA_BASE_MODEL: qwen2.5-coder:0.5b
       OLLAMA_MODEL: codeotter-self-test
       OLLAMA_HOST: 127.0.0.1:11434
     steps:
@@ -49,52 +46,38 @@ jobs:
           file="$(npm pack --pack-destination "$RUNNER_TEMP" --silent | tail -n 1)"
           echo "version=file:${RUNNER_TEMP}/${file}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Ollama (pinned, checksum checked)
+      # The self-test checks the action's wiring (pack, run the CLI, post exactly one scorecard comment), not model quality:
+      # a stub on Ollama's address answers every chat completion with a fixed, valid review, so the run takes seconds.
+      - name: Start a stub model server
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o ollama.tar.zst "https://github.com/ollama/ollama/releases/download/${OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
-          echo "${OLLAMA_SHA256}  ollama.tar.zst" | sha256sum -c -
-          mkdir ollama
-          tar --zstd -xf ollama.tar.zst -C ollama
-          rm ollama.tar.zst
-          echo "${RUNNER_TEMP}/ollama/bin" >> "$GITHUB_PATH"
-
-      - name: Start Ollama and pull the model
-        run: |
-          set -euo pipefail
-          # A large context keeps the instructions at the top of the prompt; the default would cut them.
-          OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_NUM_PARALLEL=1 OLLAMA_KEEP_ALIVE=30m nohup ollama serve > "${RUNNER_TEMP}/ollama.log" 2>&1 &
-          for _ in $(seq 1 30); do
-            if curl -fsS "http://${OLLAMA_HOST}/api/version"; then break; fi
-            sleep 1
+          cat > "${RUNNER_TEMP}/stub-model.mjs" <<'JS'
+          import { createServer } from "node:http";
+          const review = {
+            summary: "Action self-test: a stub model answered this review.",
+            verdict: "comment",
+            scores: { quality: 80, correctness_risk: 20, test_coverage: 70, readability: 80, pr_hygiene: 80, blast_radius: 20 },
+            findings: [],
+            walkthrough: [],
+          };
+          createServer((req, res) => {
+            let body = "";
+            req.on("data", (d) => { body += d; });
+            req.on("end", () => {
+              console.log(`${req.method} ${req.url} ${body.length} bytes`);
+              if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) { res.writeHead(404).end(); return; }
+              res.writeHead(200, { "content-type": "application/json" });
+              res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(review) } }] }));
+            });
+          }).listen(11434, "127.0.0.1");
+          JS
+          nohup node "${RUNNER_TEMP}/stub-model.mjs" > "${RUNNER_TEMP}/stub-model.log" 2>&1 &
+          for _ in $(seq 1 20); do
+            if curl -s -o /dev/null "http://${OLLAMA_HOST}/"; then break; fi
+            sleep 0.5
           done
-          ollama pull "$OLLAMA_BASE_MODEL" > /dev/null
-          # Generation runs at about 11 tokens a second, and the 0.5b model can ramble past 2,000 tokens: cap the answer so
-          # reading the prompt (about 2 minutes) plus writing it (under 2 minutes) fits in one 300 s call.
-          # The cap alone cut the JSON short (run 49231527373), so the template repeats the short-answer request at the end of
-          # the user turn, where a 0.5b model still sees it. The rest of the template is the base model's ChatML format.
-          printf 'FROM %s\n' "$OLLAMA_BASE_MODEL" > "${RUNNER_TEMP}/Modelfile"
-          cat >> "${RUNNER_TEMP}/Modelfile" <<'MODELFILE'
-          PARAMETER num_predict 1280
-          SYSTEM """You are a code reviewer. You answer with one short JSON object and nothing else."""
-          TEMPLATE """{{ if .System }}<|im_start|>system
-          {{ .System }}<|im_end|>
-          {{ end }}{{ range .Messages }}{{ if eq .Role "user" }}<|im_start|>user
-          {{ .Content }}
-
-          Reply now with the JSON object only, and keep it short: a summary of 2 sentences, the verdict, all six scores as whole numbers (quality, correctness_risk, test_coverage, readability, pr_hygiene, blast_radius), at most 3 findings with a detail of 1 sentence and no suggestion field, and a walkthrough of at most 5 files.<|im_end|>
-          {{ else if eq .Role "assistant" }}<|im_start|>assistant
-          {{ .Content }}<|im_end|>
-          {{ end }}{{ end }}<|im_start|>assistant
-          """
-          MODELFILE
-          ollama create "$OLLAMA_MODEL" -f "${RUNNER_TEMP}/Modelfile" > /dev/null
-          # The runner's CPU reads the prompt at about 70 to 300 tokens a second, and Node's fetch waits at most 300 s for an answer.
-          # So the review gets the smallest diff budget (30,000 characters), 3 findings at most and no second (reflect) call.
           home="${RUNNER_TEMP}/codeotter-home"
           mkdir -p "$home"
-          echo '{"review":{"diffChars":30000,"maxFindings":3,"reflectMin":0}}' > "${home}/config.json"
           echo "CODEOTTER_HOME=${home}" >> "$GITHUB_ENV"
           echo "SELF_TEST_START=$(date +%s)" >> "$GITHUB_ENV"
 
@@ -117,10 +100,10 @@ jobs:
             > "${RUNNER_TEMP}/scorecards.txt"
           count="$(wc -l < "${RUNNER_TEMP}/scorecards.txt")"
           cat "${RUNNER_TEMP}/scorecards.txt"
-          echo "Action step: ${took}s with ${OLLAMA_BASE_MODEL} on Ollama ${OLLAMA_VERSION}"
+          echo "Action step: ${took}s against the stub model"
           {
             echo "### Action self-test"
-            echo "- Model: \`${OLLAMA_BASE_MODEL}\` (num_predict 1280, short-answer reminder) on Ollama ${OLLAMA_VERSION}"
+            echo "- Model: stub on ${OLLAMA_HOST}"
             echo "- Action step: ${took}s"
             echo "- Scorecard comments: ${count}"
             sed 's/^/  - /' "${RUNNER_TEMP}/scorecards.txt"
@@ -130,6 +113,6 @@ jobs:
             exit 1
           fi
 
-      - name: Show the Ollama log
-        if: failure()
-        run: tail -n 60 "${RUNNER_TEMP}/ollama.log" || true
+      - name: Show the stub model log
+        if: always()
+        run: cat "${RUNNER_TEMP}/stub-model.log" || true
