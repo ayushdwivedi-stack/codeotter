@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultRepo, FORGE_API, FORGE_IDS, FORGES, OWNER_RE, REPO_RE } from "./config.ts";
 import { PB_URL, store } from "./store.ts";
+import { guarded, guardedFetch } from "./outbound.ts";
 import { FIX_BRANCH_RE, MERGED_MAX, ownReview } from "./forges.ts";
 import type { ApiOptions, GitFetch, PullRequest, StackedOps } from "./forges.ts";
 
@@ -28,7 +29,16 @@ export const ghAsApp = async (repo: string, ...rawArgs: string[] | [string[]]): 
   const token = await appInstallationToken(repo).catch((e: Error) => { console.warn(`[github-app] ${repo}: ${e.message}`); return ""; });
   return runGh(args, token ? { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token } : await ghEnvFor(args));
 };
+// gh under GitHub's outbound limits (core/outbound.ts). gh prints no headers: a 5xx, 429, rate-limit or connection error in
+// its message is a service failure; a missing gh binary says nothing about GitHub; any other answer means GitHub is up.
+const ghOutcome = (e: unknown) => {
+  const m = e instanceof Error ? e.message : String(e);
+  return /not found on PATH/.test(m) ? "none" : /HTTP (5\d\d|429)\b|rate limit|timed out|connection|EOF|TLS handshake/i.test(m) ? "fail" : "ok";
+};
 function runGh(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  return guarded("github", "GitHub", () => spawnGh(args, env), () => "ok", ghOutcome);
+}
+function spawnGh(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     // Two minutes covers a slow diff; a hung gh (proxy, credential helper) would otherwise pin the poll loops forever.
     // Own timer rather than spawn's timeout option: Node leaves that one armed when the binary is missing.
@@ -168,7 +178,7 @@ export async function appInstallationToken(target: string): Promise<string> {
   if (cached && cached.expires - APP_TOKEN_MARGIN > now) return cached.token;
   const jwt = createGitHubAppJwt(app.id, app.pem);
   if (!installation && isRepo) {
-    const res = await fetch(`https://api.github.com/repos/${target}/installation`, { headers: appHeaders(jwt), redirect: "error", signal: AbortSignal.timeout(10000) });
+    const res = await guardedFetch("github", "GitHub", `https://api.github.com/repos/${target}/installation`, { headers: appHeaders(jwt), redirect: "error", signal: AbortSignal.timeout(10000) });
     if (res.status === 404) { appMisses.set(target, now + APP_MISS_TTL); return ""; }
     if (!res.ok) throw new Error(`installation lookup answered ${res.status}`);
     const body: unknown = await res.json();
@@ -176,7 +186,7 @@ export async function appInstallationToken(target: string): Promise<string> {
     if (!installation) throw new Error("installation lookup returned no id");
     appInstallations.set(owner, installation);
   } else if (!installation) {
-    const res = await fetch("https://api.github.com/app/installations?per_page=100", { headers: appHeaders(jwt), redirect: "error", signal: AbortSignal.timeout(10000) });
+    const res = await guardedFetch("github", "GitHub", "https://api.github.com/app/installations?per_page=100", { headers: appHeaders(jwt), redirect: "error", signal: AbortSignal.timeout(10000) });
     if (!res.ok) throw new Error(`installation list answered ${res.status}`);
     const list: unknown = await res.json();
     const installs = (Array.isArray(list) ? (list as AppInstallation[]) : []).filter((i) => installationId(i?.id));
@@ -185,7 +195,7 @@ export async function appInstallationToken(target: string): Promise<string> {
     installation = appInstallations.get(owner);
     if (!installation) return "";
   }
-  const res = await fetch(`https://api.github.com/app/installations/${installation}/access_tokens`, { method: "POST", headers: appHeaders(jwt), redirect: "error", signal: AbortSignal.timeout(10000) });
+  const res = await guardedFetch("github", "GitHub", `https://api.github.com/app/installations/${installation}/access_tokens`, { method: "POST", headers: appHeaders(jwt), redirect: "error", signal: AbortSignal.timeout(10000) });
   if (res.status === 404) { appInstallations.delete(owner); if (isRepo) appMisses.set(target, now + APP_MISS_TTL); return ""; } // uninstalled since
   if (!res.ok) throw new Error(`installation token answered ${res.status}`);
   const data: unknown = await res.json();
@@ -204,7 +214,7 @@ export async function appApi(repo: string, method: "GET" | "POST" | "PATCH", pat
   if (isForgeRepo(repo) || !REPO_RE.test(repo)) throw new Error(`Not a GitHub repository: ${repo}`);
   const token = await appInstallationToken(repo);
   if (!token) throw new Error(`The GitHub App is not installed on ${repo}`);
-  const res = await fetch(`https://api.github.com/${path}`, {
+  const res = await guardedFetch("github", "GitHub", `https://api.github.com/${path}`, {
     method,
     headers: { ...appHeaders(token), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -228,7 +238,7 @@ async function getGitHubAppRepos(appConfig: GitHubAppConfig | null | undefined):
   if (!appConfig?.id || !appConfig?.pem) return [];
   try {
     const jwt = createGitHubAppJwt(appConfig.id, appConfig.pem);
-    const instRes = await fetch("https://api.github.com/app/installations?per_page=100", {
+    const instRes = await guardedFetch("github", "GitHub", "https://api.github.com/app/installations?per_page=100", {
       headers: {
         authorization: `Bearer ${jwt}`,
         accept: "application/vnd.github+json",
@@ -242,7 +252,7 @@ async function getGitHubAppRepos(appConfig: GitHubAppConfig | null | undefined):
 
     const repoNames: string[] = [];
     for (const inst of installations as { id: number }[]) {
-      const tokenRes = await fetch(`https://api.github.com/app/installations/${inst.id}/access_tokens`, {
+      const tokenRes = await guardedFetch("github", "GitHub", `https://api.github.com/app/installations/${inst.id}/access_tokens`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${jwt}`,
@@ -258,7 +268,7 @@ async function getGitHubAppRepos(appConfig: GitHubAppConfig | null | undefined):
 
       let page = 1;
       while (page <= 10) {
-        const reposRes = await fetch(`https://api.github.com/installation/repositories?per_page=100&page=${page}`, {
+        const reposRes = await guardedFetch("github", "GitHub", `https://api.github.com/installation/repositories?per_page=100&page=${page}`, {
           headers: {
             authorization: `Bearer ${instToken}`,
             accept: "application/vnd.github+json",
@@ -367,7 +377,7 @@ export async function repositoryChoices(owner = ""): Promise<string[]> {
         let page = 1;
         while (page <= 10) {
           const ghUrl = `https://api.github.com/user/repos?per_page=100&page=${page}&visibility=all&affiliation=owner,collaborator,organization_member&sort=updated`;
-          const res = await fetch(ghUrl, {
+          const res = await guardedFetch("github", "GitHub", ghUrl, {
             headers: {
               authorization: `Bearer ${savedGhToken}`,
               accept: "application/vnd.github+json",
@@ -390,7 +400,7 @@ export async function repositoryChoices(owner = ""): Promise<string[]> {
 
       // Query user's organizations
       try {
-        const orgsRes = await fetch("https://api.github.com/user/orgs?per_page=100", {
+        const orgsRes = await guardedFetch("github", "GitHub", "https://api.github.com/user/orgs?per_page=100", {
           headers: {
             authorization: `Bearer ${savedGhToken}`,
             accept: "application/vnd.github+json",
@@ -405,7 +415,7 @@ export async function repositoryChoices(owner = ""): Promise<string[]> {
               if (org.login) {
                 let page = 1;
                 while (page <= 5) {
-                  const res = await fetch(`https://api.github.com/orgs/${encodeURIComponent(org.login)}/repos?per_page=100&page=${page}&type=all&sort=updated`, {
+                  const res = await guardedFetch("github", "GitHub", `https://api.github.com/orgs/${encodeURIComponent(org.login)}/repos?per_page=100&page=${page}&type=all&sort=updated`, {
                     headers: {
                       authorization: `Bearer ${savedGhToken}`,
                       accept: "application/vnd.github+json",
@@ -453,7 +463,7 @@ export async function repositoryChoices(owner = ""): Promise<string[]> {
     for (const o of ownersToTry) {
       for (const ep of ["users", "orgs"]) {
         try {
-          const res = await fetch(`https://api.github.com/${ep}/${o}/repos?per_page=100&sort=updated`, {
+          const res = await guardedFetch("github", "GitHub", `https://api.github.com/${ep}/${o}/repos?per_page=100&sort=updated`, {
             headers: {
               ...(savedGhToken ? { authorization: `Bearer ${savedGhToken}` } : {}),
               accept: "application/vnd.github+json",

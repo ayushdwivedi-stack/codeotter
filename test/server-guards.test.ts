@@ -203,7 +203,8 @@ ctx.diagnostic("gate: bootstrap owner, 403 with login flag once an account exist
 const loadAsk = (reply: Reply): AskModel => {
   const fetch = async () => reply;
   const PROVIDERS = { openai: { label: "OpenAI" }, local_x: { noKey: true } };
-  return new Function("fetch", "PROVIDERS", "ensureSidecar", "withAbort", "addUsage", "refusesTemperature", `${serverBlocks("ask-model")}; return askModel;`)(fetch, PROVIDERS, async () => 1, () => undefined, () => {}, refusesTemperature) as AskModel;
+  const guardedFetch = () => fetch();
+  return new Function("fetch", "guardedFetch", "PROVIDERS", "ensureSidecar", "withAbort", "addUsage", "refusesTemperature", `${serverBlocks("ask-model")}; return askModel;`)(fetch, guardedFetch, PROVIDERS, async () => 1, () => undefined, () => {}, refusesTemperature) as AskModel;
 };
 const jsonReply = (body: unknown, status = 200): Reply => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
 const c = { provider: "openai", model: "gpt", apiKey: "k", baseUrl: "https://api.example.com/v1/" };
@@ -223,7 +224,8 @@ await assert.rejects(loadAsk(jsonReply({ type: "error", error: { message: "x" } 
 // the address, the reason and the next step, and has no cause of its own (the web reply would append it). Other rejections pass through.
 const loadAskFetch = (fetch: () => Promise<Reply>): AskModel => {
   const PROVIDERS = { openai: { label: "OpenAI" }, ollama: { label: "Ollama (local)", noKey: true } };
-  return new Function("fetch", "PROVIDERS", "ensureSidecar", "withAbort", "addUsage", "refusesTemperature", `${serverBlocks("ask-model")}; return askModel;`)(fetch, PROVIDERS, async () => 1, () => undefined, () => {}, refusesTemperature) as AskModel;
+  const guardedFetch = () => fetch();
+  return new Function("fetch", "guardedFetch", "PROVIDERS", "ensureSidecar", "withAbort", "addUsage", "refusesTemperature", `${serverBlocks("ask-model")}; return askModel;`)(fetch, guardedFetch, PROVIDERS, async () => 1, () => undefined, () => {}, refusesTemperature) as AskModel;
 };
 const systemError = (code: string, message: string) => Object.assign(new Error(message), { code });
 const fetchFailed = (cause?: unknown) => async (): Promise<Reply> => { throw new TypeError("fetch failed", cause === undefined ? undefined : { cause }); };

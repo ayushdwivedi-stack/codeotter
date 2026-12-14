@@ -1,7 +1,11 @@
 name: Bug report
 description: File a bug or unexpected behavior in CodeOtter
-labels: ["bug", "status:triage", "priority:medium"]
+labels: ["type:bug", "status:triage", "priority:medium"]
+projects: ["dharmeshgurnani/4"]
 body:
+  - type: markdown
+    attributes:
+      value: "Pull requests start here: open the issue, then link it from the PR with `Closes #<this issue>`. See [CONTRIBUTING.md](https://github.com/dharmeshgurnani/codeotter/blob/main/CONTRIBUTING.md)."
   - type: input
     id: version
     attributes:
@@ -24,6 +28,13 @@ body:
       placeholder: "1. Go to...\n2. Click on...\n3. See error..."
     validations:
       required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or recording (optional)
+      description: "Drag images or a short video here."
+    validations:
+      required: false
   - type: textarea
     id: logs
     attributes:

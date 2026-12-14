@@ -13,6 +13,7 @@
 // answers its pull request diff with, which is followed only while it stays on api.bitbucket.org.
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { guardedFetch } from "./outbound.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Types. The normalized shapes below are what every caller sees; the raw API shapes further down are what each server
@@ -257,7 +258,7 @@ async function http(f: AuthedConfig, url: string, { method = "GET", body, as = "
   const origin = new URL(url).origin;
   let res: Response;
   for (let hop = 0; ; hop++) {
-    res = await fetch(url, {
+    res = await guardedFetch(`${f.kind}:${origin}`, f.label, url, {
       method,
       redirect: "manual",
       signal: AbortSignal.timeout(30000),
