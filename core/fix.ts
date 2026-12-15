@@ -4,7 +4,7 @@
 // commits the stored review's suggested changes to a separate codeotter/fix-<pr>-<sha> branch and opens a pull request
 // into the PR's head branch.
 import { store } from "./store.ts";
-import { createPrComment, forgeOf, githubStacked, isForgeRepo, readPr, repoLabel } from "./git.ts";
+import { createPrComment, forgeOf, githubStacked, isForgeRepo, readPr } from "./git.ts";
 import { audit, orgOfRepo } from "./audit.ts";
 import { askModel, llmConfig } from "./models.ts";
 import { headFileTexts, prGuide } from "./context.ts";
@@ -322,7 +322,7 @@ export function planStackedFix(targets: StackTarget[], reviewed: Map<string, str
 // a fix branch from the PR's head commit, in a pull request into the PR's head branch; a re-run updates that pull request.
 // Same-repository PRs only: a fork's branch is not CodeOtter's to write to, and the fix PR's base must be in this repository.
 const md = (x: unknown, max: number) => flat(x, max).replace(/<!--/g, "<!-​-").replace(/(^|[^\w`])@(?=[\w-])/g, "$1@​").replace(/`/g, "'");
-const stackedOpsOf = (repo: string): StackedOps | undefined => (isForgeRepo(repo) ? forgeOf(repo).stacked : githubStacked);
+const stackedOpsOf = (repo: string): StackedOps => (isForgeRepo(repo) ? forgeOf(repo).stacked : githubStacked);
 const findingAt = (f: Finding) => {
   const d = deriveSuggestionFromDetail(f, "");
   return `\`${md(d.file, 200)}${d.line ? `:L${d.startLine && d.startLine < d.line ? `${d.startLine}-` : ""}${d.line}` : ""}\``;
@@ -332,7 +332,6 @@ export interface StackedResult { message: string; url: string; updated: boolean;
 export async function fixStacked(prUrl: string, repo: string): Promise<StackedResult> {
   const { urlGuess, spec } = await resolvePr(prUrl, repo);
   const ops = stackedOpsOf(repo);
-  if (!ops) throw new Error(`${repoLabel(repo)}: fix pull requests need a git server whose API commits files as JSON (GitHub, GitLab, Forgejo, Gitea, Azure DevOps). Use /fix for suggestions`);
   const saved = await store.get(urlGuess);
   const targets = openFindings(saved?.review?.findings).map((f, i) => ({ n: i + 1, f })).filter((t) => {
     const d = deriveSuggestionFromDetail(t.f, "");
