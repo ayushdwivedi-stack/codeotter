@@ -1,13 +1,93 @@
 ---
-title: GitHub Action
-description: Review pull requests from a workflow with the CodeOtter Review action. No GitHub App install, no relay; the runner talks to your own server.
+title: GitHub Actions
+description: CodeOtter has two GitHub Actions. Use the standalone action with only a model key, or the server action if you run a CodeOtter server.
 ---
 
-[CodeOtter Review](https://github.com/marketplace/actions/codeotter-review) sends a repository's `pull_request` and `issue_comment` events to your CodeOtter server, signed HMAC-SHA256 like a GitHub webhook. The server checks the signature, re-reads the pull request from GitHub and reviews it through its queue, exactly as for an App delivery.
+CodeOtter has two GitHub Actions. They do different jobs, and a repository needs at most one of them.
+
+## Which one do I use?
+
+| Your situation | Use |
+| --- | --- |
+| You have a model key (or Ollama) and no CodeOtter server | [Standalone action](#standalone-action): `dharmeshgurnani/CodeOtter` |
+| You run a CodeOtter server without a GitHub webhook, reachable from the runner, and want reviews to start at once | [Server action](#server-action): `dharmeshgurnani/codeotter-action` |
+| You run a CodeOtter server with a GitHub App webhook, or its 2-minute poll is soon enough | Neither. The server already reviews each pull request. |
+
+| | Standalone action | Server action |
+| --- | --- | --- |
+| `uses:` | `dharmeshgurnani/CodeOtter@v0.12.0` | `dharmeshgurnani/codeotter-action@v1` |
+| Where the review runs | On the GitHub runner | On your CodeOtter server |
+| CodeOtter server | Not needed | Required, and reachable from the runner |
+| Repository secret | Your model key, such as `ANTHROPIC_API_KEY` (none with Ollama) | `CODEOTTER_SECRET` |
+| Model | Set in the workflow | Set on the server |
+| What you get | One scorecard comment, updated on every push | The full server review |
+| Comment commands | No | Yes |
+| Can fail the job on a low score | Yes, with `fail-on-gate` | No. The job only delivers the event. |
+| Pull requests from forks | Skipped, because they get no secrets | Reviewed |
+
+<Callout type="warn" title="Do not add both">
+  With both actions in one repository, every pull request is reviewed twice and can get two scorecard comments.
+</Callout>
+
+Both actions are for GitHub. For other git providers, connect the repository to a CodeOtter server, or run the [CLI](/docs/cli) in your pipeline.
+
+## Standalone action
+
+The action runs `npx codeotter pr <number> --post-comment` on the runner with your own model key.
+
+### Set up the standalone action
+
+1. Add your model key to the repository as a secret, for example `ANTHROPIC_API_KEY`.
+2. Add the workflow:
+
+   ```yaml title=".github/workflows/codeotter-review.yml"
+   name: CodeOtter review
+   on:
+     pull_request:
+       types: [opened, synchronize, reopened, ready_for_review]
+   permissions:
+     contents: read
+     pull-requests: write
+   concurrency:
+     group: codeotter-${{ github.event.pull_request.number }}
+     cancel-in-progress: true
+   jobs:
+     review:
+       if: ${{ !github.event.pull_request.draft }}
+       runs-on: ubuntu-latest
+       timeout-minutes: 10
+       steps:
+         - uses: actions/checkout@v7
+         - uses: dharmeshgurnani/CodeOtter@v0.12.0
+           with:
+             provider: anthropic
+             api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+   ```
+
+### Standalone action inputs
+
+| Input | Default | |
+| --- | --- | --- |
+| `provider` | required | `anthropic`, `openai`, `gemini`, `openrouter`, `groq`, `deepseek`, `minimax` or `ollama` |
+| `api-key` | empty | The provider's key, from a secret. Not used with `ollama` |
+| `model` | the provider's default | Model id |
+| `base-url` | the provider's default | An OpenAI-compatible endpoint or an Ollama server |
+| `fail-on-gate` | `false` | `true` fails the job when the Quality score is below `min-score`, after the comment is posted |
+| `min-score` | `60` | Lowest passing Quality score, 0 to 100 |
+| `version` | the action's version | The `codeotter` npm version to run |
+| `github-token` | `github.token` | Reads the pull request and writes the comment. Needs `pull-requests: write` |
+
+- It runs on `pull_request` events only. Other events fail the job.
+- Pull requests from forks and Dependabot get no secrets. The action then writes a notice, skips the review and the job stays green.
+- The diff, title, description and the repository's `AGENTS.md` / `CLAUDE.md` go to the model provider you choose.
+
+## Server action
+
+[CodeOtter Review](https://github.com/marketplace/actions/codeotter-review) on GitHub Marketplace sends a repository's `pull_request` and `issue_comment` events to your CodeOtter server, signed HMAC-SHA256 like a GitHub webhook. The server checks the signature, re-reads the pull request from GitHub and reviews it through its queue, the same as an App delivery. The action forwards only those two events, so replies under inline review comments do not reach the server through it.
 
 Use it when you cannot or do not want to register a GitHub App webhook on your instance. CodeOtter still needs GitHub access to read the pull request and post the review (GitHub App or access token, under **Settings → System → Git providers**).
 
-## Setup
+### Set up the server action
 
 1. Open **Settings → System → Git providers**, the GitHub row's gear, and copy **Action secret**.
 2. Add it to the repository or organization as the secret `CODEOTTER_SECRET`.
@@ -40,7 +120,7 @@ Use it when you cannot or do not want to register a GitHub App webhook on your i
 
 The repository must be onboarded with auto review on. Comment commands need commands turned on for the repository.
 
-## Inputs
+### Server action inputs
 
 | Input | Default | |
 | --- | --- | --- |
@@ -48,12 +128,14 @@ The repository must be onboarded with auto review on. Comment commands need comm
 | `url` | `url` in `codeotter.yml` | Server URL; overrides the file |
 | `token` | `github.token` | Reads `codeotter.yml` |
 
-## Security
+### Server action security
 
 - `pull_request_target` gives fork pull requests the secret. The action never checks out or runs pull request code.
 - `codeotter.yml` is read from the default branch, so a pull request cannot point the delivery at another server.
 - Only the signature is sent, never the secret. Redirects are not followed.
 - The server must be reachable from the runner: public for GitHub-hosted runners, or use a self-hosted runner.
+
+### Server action errors
 
 | Job error | Fix |
 | --- | --- |

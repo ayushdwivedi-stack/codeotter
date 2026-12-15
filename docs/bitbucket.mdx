@@ -74,12 +74,15 @@ CodeOtter posts reviews, inline comments and commit statuses (including `codeott
 - For `/override`, only individually requested reviewers count; a requested group does not.
 - Fixed findings are resolved where Bitbucket allows it. If Cloud refuses, or Data Center is older than 8.9, CodeOtter replies in the thread instead.
 - A reply under a CodeOtter inline comment is answered in the same thread (see [Replies under inline comments](/docs/review-features#replies-under-inline-comments)). It arrives through `pullrequest:comment_created` (Cloud) or `pr:comment:added` (Data Center), so existing webhooks need no change. On Data Center, a command posted as a reply runs too.
+- `/fix stacked` and **Open fix PR** work on Cloud and Data Center; like the rest of both adapters they are stub-tested only. They push the branch `codeotter/fix-<pr>-<shortsha>`, and pull requests from forks are refused. See [Fix with AI](/docs/review-features#fix-with-ai). The token needs write access to the repository.
+  - Cloud makes one commit with every file. Data Center's file-edit API makes one commit per file.
+  - A re-run adds commits on top of the existing fix branch for the files that differ; it does not move the branch to the pull request's new head.
 - Related repositories (code search) work on Cloud through workspace code search, and on Data Center through the search REST API on the configured server.
 
 ## Limitations
 
 - CodeOtter reads no reactions on Bitbucket, so thumbs up and down do not feed [learned rules](/docs/review-features#learned-rules).
-- `/fix stacked` and **Open fix PR** are not available on Bitbucket. `/fix` still posts suggestions.
+- On Bitbucket Cloud, `/fix stacked` and **Open fix PR** refuse to run when a suggested change touches an executable file or a symbolic link, because the commit API would drop that attribute. `/fix` still posts suggestions.
 - Data Center code search needs Bitbucket's search server; without it a related repository shows *No code search*. Data Center has no issue lookup for CodeOtter.
 - Data Center server origins with a path are not accepted.
 - While `APP_URL` is the default `http://localhost:4747`, a Bitbucket server on another machine cannot deliver webhooks; see [Webhooks](/docs/docker-quickstart#webhooks).

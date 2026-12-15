@@ -68,6 +68,8 @@ CODEOTTER_TOKEN=... node tui/codeotter.ts mcp --url https://codeotter.example.co
 
 `ci` exits with code `1` when a gate fails or the score is below `--min-score`, and `2` on a usage error: an unknown flag (with a `did you mean` hint), a stray argument, an unknown `--provider` name, or a `--min-score` outside 0-100. Options that take a value accept both `--min-score 60` and `--min-score=60`, and an option given twice uses its last value; `--files` takes a comma-separated list. With `--json`, a run with no changes prints `{"empty":true,"summary":"No changes detected."}` and exits `0`. Colours need a terminal unless `FORCE_COLOR` is set (`FORCE_COLOR=0` keeps them off), so set `FORCE_COLOR=1` to keep them in CI logs. `pr` takes a pull request URL or number and reviews GitHub pull requests through the GitHub CLI (`gh`); without `gh` installed it exits `1` and says how to install it.
 
+To run `pr --post-comment` on every GitHub pull request, use the [standalone action](/docs/github-action#standalone-action).
+
 See [MCP server and plugin](/docs/mcp) for the MCP tools, the HTTP endpoint, [access tokens](/docs/mcp#create-an-access-token), [`connect`](/docs/mcp#proxy-a-server-over-stdio) and the Claude Code and Codex plugin.
 
 ## Same engines as the web app
