@@ -23,6 +23,13 @@ It covers each provider on its own and all three together, including real self-h
 
 `pnpm test:related` checks related-repository clones alone. It needs only Docker, and runs against Gitea 1.24.6 unless `CODEOTTER_RELATED_IMAGE` names another image, such as `codeberg.org/forgejo/forgejo:15`. CI runs it against both.
 
+`pnpm test:sandbox` runs [sandbox runs](/docs/review-context#sandbox-run) against the local Docker daemon. To also test CodeOtter in its own container with `docker-compose.yml` and `bin/deploy/sandbox.yml`, build the image and name it:
+
+```bash
+docker build -t codeotter:sandbox-test .
+CODEOTTER_SANDBOX_IMAGE=codeotter:sandbox-test pnpm test:sandbox
+```
+
 ## Outbound limits
 
 Every call to a git server, model provider or issue tracker goes through `core/outbound.ts`, keyed by service:

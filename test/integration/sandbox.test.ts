@@ -16,11 +16,16 @@
 // - The container's own view: no network in the test step (only lo), root filesystem read-only, no capabilities,
 //   no_new_privs, a non-root user, no Docker socket, no token in its environment or in .git. A time-out and a cancel
 //   each leave no container and no temp tree behind.
+// - CodeOtter in its own container (CODEOTTER_SANDBOX_IMAGE names a built image, else this part is skipped): the image
+//   with exactly the socket, volume and environment that docker-compose.yml + bin/deploy/sandbox.yml give it. Without
+//   the override the settings page says what is missing; with it, sandbox runs are enabled through the settings API and
+//   two reviews of the live pull requests end in failed and passed, with the same container guarantees. A time-out, a
+//   cancel and a `docker stop` mid-run leave no test container and an empty volume.
 import assert from "node:assert/strict";
 import https from "node:https";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -30,6 +35,7 @@ import type { AddressInfo } from "node:net";
 
 const GITEA_IMAGE = process.env.CODEOTTER_SANDBOX_GITEA_IMAGE || "gitea/gitea:1.24.6";
 const RUN_IMAGE = "alpine:3.20";
+const APP_IMAGE = process.env.CODEOTTER_SANDBOX_IMAGE || "";
 // the Gitea adapter (core/forges.ts) serves both; set CODEOTTER_SANDBOX_GITEA_IMAGE=codeberg.org/forgejo/forgejo:15 for Forgejo
 const SERVER = /forgejo/.test(GITEA_IMAGE) ? "Forgejo" : "Gitea";
 
@@ -45,10 +51,12 @@ interface Seen { ok: number; refused: number; paths: string[] }
 type Json = Record<string, unknown>;
 type Sandbox = typeof import("../../core/sandbox.ts");
 
-test("sandbox runs on a live Docker daemon, every provider", { skip: skip || false, timeout: 15 * 60e3 }, async (ctx) => {
+test("sandbox runs on a live Docker daemon, every provider", { skip: skip || false, timeout: 20 * 60e3 }, async (ctx) => {
   const work = mkdtempSync(join(tmpdir(), "codeotter-live-sbx-"));
   const container = `codeotter-sbx-gitea-${randomBytes(4).toString("hex")}`;
   const servers: https.Server[] = [];
+  const appName = `codeotter-sbx-app-${randomBytes(4).toString("hex")}`;
+  const appVolume = `${appName}-trees`;
   let giteaStarted = false;
   const docker = (args: string[], timeout = 300000) => execFileSync("docker", args, { encoding: "utf8", stdio: "pipe", windowsHide: true, timeout });
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -171,10 +179,12 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
 
     // ---------------------------------------------------------------------------------------------------------------
     // Disposable Gitea over HTTPS: private repository, a failing same-repository PR, a passing PR from a fork.
-    const gport = await new Promise<number>((res) => { const s = https.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as AddressInfo).port; s.close(() => res(p)); }); });
+    const freePort = () => new Promise<number>((res) => { const s = https.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as AddressInfo).port; s.close(() => res(p)); }); });
+    const gport = await freePort(), appPort = await freePort();
     const gitea = `https://localhost:${gport}`; // a DNS name: schannel (git on Windows) will not match an IP address
     // the key goes in with docker cp (a bind mount keeps the host's owner and mode, which Gitea's user may not read)
-    docker(["create", "--rm", "--name", container, "-p", `127.0.0.1:${gport}:3000`,
+    docker(["create", "--rm", "--name", container, "-p", `127.0.0.1:${gport}:${gport}`, "-p", `127.0.0.1:${appPort}:4747`, // 4747: the CodeOtter container joins this network
+      "-e", `GITEA__server__HTTP_PORT=${gport}`,
       "-e", "GITEA__security__INSTALL_LOCK=true", "-e", "GITEA__database__DB_TYPE=sqlite3", "-e", "GITEA__service__DISABLE_REGISTRATION=true",
       "-e", "GITEA__server__PROTOCOL=https", "-e", "GITEA__server__CERT_FILE=/tls/cert.pem", "-e", "GITEA__server__KEY_FILE=/tls/key.pem",
       "-e", `GITEA__server__ROOT_URL=${gitea}/`, GITEA_IMAGE]);
@@ -252,7 +262,8 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
       "env | sort", "cat .git/config", "sh test.sh",
     ].join("; ");
     const settings = { ...S.SANDBOX_DEFAULTS, enabled: true, image: RUN_IMAGE, setup: 'echo "setup-net=$(ls /sys/class/net | tr "\\n" " ")"', setupNetwork: true, test: probe, timeoutSec: 180 };
-    const tokens = [readToken, password, ...Object.values(tok)];
+    const appToken = String((await ok("POST", "users/reviewer/tokens", { name: "app-read", scopes: ["read:repository", "read:issue", "read:user"] })).sha1);
+    const tokens = [readToken, appToken, password, ...Object.values(tok)];
     const leaks = (s: string) => tokens.filter((t) => s.includes(t) || s.includes(b64(t)) || s.includes(b64(`x-access-token:${t}`)) || s.includes(b64(`oauth2:${t}`)) || s.includes(b64(`x-token-auth:${t}`)) || s.includes(b64(`:${t}`)));
     const mountOf = (args: string[]) => /source=([^,]+),/.exec(args[args.indexOf("--mount") + 1])![1];
     const exists = (name: string) => docker(["ps", "-a", "-q", "--filter", `name=^${name}$`]).trim() !== "";
@@ -272,16 +283,19 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert.match(r1.output, /not ok 1 - adds/);
     // inside the container: no network for the test step, read-only root, no capabilities, no_new_privs, non-root,
     // no Docker socket, no token anywhere it can see
-    const out = r1.output;
-    assert.match(out, /setup-net=.*eth0/, "setup had the network the admin turned on");
-    assert.match(out, /\nnet=lo \n/, "test step: loopback only");
-    assert.match(out, /rootfs=ro/);
-    assert.match(out, /CapEff:\s+0000000000000000/);
-    assert.match(out, /NoNewPrivs:\s+1/);
-    assert.match(out, /sock=no/);
-    const uidIn = Number(/uid=(\d+)/.exec(out)![1]);
-    assert.notEqual(uidIn, 0, "non-root");
-    assert.deepEqual(leaks(out), [], "no token in the container's environment or .git");
+    const isolated = (out: string): number => {
+      assert.match(out, /setup-net=.*eth0/, "setup had the network the admin turned on");
+      assert.match(out, /\nnet=lo \n/, "test step: loopback only");
+      assert.match(out, /rootfs=ro/);
+      assert.match(out, /CapEff:\s+0000000000000000/);
+      assert.match(out, /NoNewPrivs:\s+1/);
+      assert.match(out, /sock=no/);
+      const uid = Number(/uid=(\d+)/.exec(out)![1]);
+      assert.notEqual(uid, 0, "non-root");
+      assert.deepEqual(leaks(out), [], "no token in the container's environment or .git");
+      return uid;
+    };
+    const uidIn = isolated(r1.output);
     assert.deepEqual(r1.steps.map((s) => [s.step, s.network, s.exitCode]), [["setup", true, 0], ["test", false, 1]]);
     const runs1 = containersOf(before);
     assert.equal(runs1.length, 2);
@@ -403,10 +417,123 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     const left = docker(["ps", "-a", "--filter", "label=codeotter.sandbox=1", "--format", "{{.Names}}"]).split("\n").filter((n) => ours.has(n.trim()));
     assert.deepEqual(left, []);
     log(`${ours.size} sandbox containers started, none left`);
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // CodeOtter itself in a container, started with what the Compose files give it.
+    if (!APP_IMAGE) { log("CODEOTTER_SANDBOX_IMAGE not set: containerized CodeOtter not tested"); return; }
+    const root = join(import.meta.dirname, "..", "..");
+    const compose = join(work, "compose");
+    mkdirSync(compose);
+    copyFileSync(join(root, "docker-compose.yml"), join(compose, "docker-compose.yml"));
+    copyFileSync(join(root, "bin", "deploy", "sandbox.yml"), join(compose, "sandbox.yml"));
+    writeFileSync(join(compose, ".env"), "");
+    type Mount = { type: string; source: string; target: string };
+    type Compose = { services: { codeotter: { environment?: Record<string, string>; volumes: Mount[] } }; volumes: Record<string, { name: string }> };
+    const merged = (...files: string[]) => JSON.parse(docker(["compose", "--project-directory", compose, ...files.flatMap((f) => ["-f", join(compose, f)]), "config", "--format", "json"])) as Compose;
+    const plain = merged("docker-compose.yml").services.codeotter;
+    assert(!plain.volumes.some((v) => /docker/.test(v.source)), "the default Compose file gives CodeOtter no Docker socket");
+    const opted = merged("docker-compose.yml", "sandbox.yml");
+    const volumeName = opted.volumes.sandbox.name;
+    const optIn = opted.services.codeotter;
+    const extra = optIn.volumes.filter((v) => !plain.volumes.some((p) => p.target === v.target));
+    assert.deepEqual(extra.map((v) => v.target).sort(), ["/sandbox", "/var/run/docker.sock"]);
+    assert.equal(optIn.environment?.CODEOTTER_SANDBOX_VOLUME, volumeName);
+    const optInArgs = [
+      ...Object.entries(optIn.environment || {}).flatMap(([k, v]) => ["-e", `${k}=${v === volumeName ? appVolume : v}`]),
+      ...extra.flatMap((v) => ["-v", `${v.type === "volume" ? appVolume : v.source}:${v.target}`]),
+    ];
+    // in Gitea's network namespace, so the server's own https://localhost:<port> links work in there too
+    const startApp = async (args: string[]) => {
+      docker(["create", "--name", appName, "--network", `container:${container}`, ...args,
+        "-e", `GITEA_URL=${gitea}`, "-e", `GITEA_TOKEN=${appToken}`, "-e", "GIT_SSL_CAINFO=/tls/cert.pem", "-e", "NODE_EXTRA_CA_CERTS=/tls/cert.pem",
+        "-e", `PB_ADMIN_PASSWORD=${password}`, "-e", "CODEOTTER_UPDATE_CHECK=0", "-e", "REPO=acme/app",
+        "-e", "LLM_BASE_URL=http://127.0.0.1:9099/v1", "-e", "LLM_MODEL=fixture", "-e", "LLM_API_KEY=fixture", APP_IMAGE]);
+      docker(["cp", `${tls}${process.platform === "win32" ? "\\" : "/"}.`, `${appName}:/tls`]);
+      docker(["start", appName]);
+      for (let i = 0; !(await fetch(`http://127.0.0.1:${appPort}/healthz`).catch(() => null))?.ok; i++) {
+        if (i > 120) throw new Error(`CodeOtter did not start: ${docker(["logs", appName]).slice(-2000)}`);
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    };
+    const app = async <T>(path: string, body?: unknown): Promise<T> => {
+      // one connection each: the docker() calls block this process past the server's keep-alive
+      const headers = { "content-type": "application/json", connection: "close" };
+      const r = await fetch(`http://127.0.0.1:${appPort}${path}`, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
+      const text = await r.text();
+      if (!r.ok) throw new Error(`${path}: ${r.status} ${text.slice(0, 500)}`);
+      return JSON.parse(text) as T;
+    };
+    const repoId = "gitea~reviewer/app";
+    const repoPage = `/api/settings/repo?org=gitea~reviewer&repo=${encodeURIComponent(repoId)}`;
+    type Page = { values: { sandbox: { docker?: string; enabled: boolean } } };
+    const onboard = () => app("/api/settings/repos?org=gitea~reviewer", { repos: { list: [], add: `${gitea}/reviewer/app` } });
+    const sandboxSettings = { enabled: true, image: RUN_IMAGE, setup: settings.setup, setupNetwork: true, test: `ls -A /sandbox; ${probe}`, targets: "", timeoutSec: 120 };
+
+    await startApp([]);
+    await onboard();
+    assert.match((await app<Page>(repoPage)).values.sandbox.docker || "", /no Docker socket.*Render, Railway/);
+    await assert.rejects(app(repoPage, { sandbox: sandboxSettings }), /no Docker socket/);
+    docker(["rm", "-f", "-v", appName]);
+    log("containerized, default Compose file: settings say the container has no Docker socket, enabling refused");
+
+    await startApp(optInArgs);
+    await onboard();
+    assert.equal((await app<Page>(repoPage)).values.sandbox.docker, undefined);
+    await app(repoPage, { sandbox: sandboxSettings });
+    assert.equal((await app<Page>(repoPage)).values.sandbox.enabled, true);
+    const answer = JSON.stringify({ summary: "Arithmetic.", verdict: "comment", scores: { quality: 60, correctness_risk: 50, test_coverage: 50, readability: 80, pr_hygiene: 80, blast_radius: 10 }, walkthrough: [], findings: [] });
+    docker(["exec", "-d", appName, "node", "-e", `require("http").createServer((q,r)=>{r.setHeader("content-type","application/json");q.resume().on("end",()=>r.end(JSON.stringify({choices:[{message:{content:process.argv[1]}}]})))}).listen(9099,"127.0.0.1")`, answer]);
+    const siblings = () => docker(["ps", "-a", "-q", "--filter", "label=codeotter.sandbox=1", "--filter", `volume=${appVolume}`]).trim();
+    const trees = () => docker(["run", "--rm", "-v", `${appVolume}:/sandbox`, RUN_IMAGE, "ls", "-A", "/sandbox"]).trim();
+    type Scored = { sandbox?: import("../../core/sandbox.ts").SandboxRun };
+    const score = (n: unknown) => app<Scored>(`/api/score?org=gitea~reviewer&pr=${encodeURIComponent(`${gitea}/reviewer/app/pulls/${Number(n)}`)}`);
+    const c1 = (await score(pr1.number)).sandbox!;
+    assert.equal(c1.status, "failed", c1.error);
+    assert.deepEqual([c1.exitCode, c1.failedTests], [1, ["adds"]]);
+    assert.match(c1.output, /ls: \/sandbox: No such file/, "the test container sees only its own tree");
+    const cUid = isolated(c1.output);
+    const c2 = (await score(pr2.number)).sandbox!;
+    assert.equal(c2.status, "passed", c2.error);
+    assert.equal(c2.exitCode, 0);
+    isolated(c2.output);
+    assert.equal(siblings(), "");
+    assert.equal(trees(), "");
+    log(`containerized, docker-compose.yml + sandbox.yml: enabled in settings; PR #${c1.sha.slice(0, 7)} failed [${c1.failedTests.join(", ")}], fork PR ${c2.sha.slice(0, 7)} passed; uid ${cUid}, loopback only, rootfs ro, CapEff 0, no socket, no tokens; volume empty`);
+
+    // Time-out and cancel, with the image's own module.
+    const inside = `const S = await import("/app/core/sandbox.ts");
+      const i = JSON.parse(process.env.RUN_INPUT), ac = new AbortController();
+      if (i.abortMs) setTimeout(() => ac.abort(), i.abortMs);
+      const r = await S.runSandbox({ ...i, files: [], signal: ac.signal });
+      console.log(JSON.stringify(r)); process.exit(0);`;
+    const runInside = (i: Record<string, unknown>) => JSON.parse(docker(["exec", "-e", `RUN_INPUT=${JSON.stringify(i)}`, appName, "node", "--input-type=module", "-e", inside]).trim().split("\n").pop()!) as import("../../core/sandbox.ts").SandboxRun;
+    const source = await prFetchSource(p1);
+    const cTimed = runInside({ settings: slow, sha: sha.fail, source });
+    assert.equal(cTimed.status, "timeout", cTimed.error);
+    assert.deepEqual([siblings(), trees()], ["", ""], "timed-out container and tree removed");
+    const cCancelled = runInside({ settings: { ...slow, timeoutSec: 120 }, sha: sha.fail, source, abortMs: 5000 });
+    assert.match(cCancelled.error || "", /Cancelled/);
+    assert.equal(cCancelled.steps.length, 1, "cancelled while the test step ran");
+    assert.deepEqual([siblings(), trees()], ["", ""], "cancelled container and tree removed");
+    log("containerized: time-out and cancel leave no container and an empty volume");
+
+    // Stopping CodeOtter (an update restarts it) mid-run: the sibling would outlive it.
+    await app(repoPage, { sandbox: { ...sandboxSettings, setup: "", test: "sleep 300" } });
+    const interrupted = app(`/api/score?force=1&org=gitea~reviewer&pr=${encodeURIComponent(`${gitea}/reviewer/app/pulls/${Number(pr1.number)}`)}`).catch(() => null);
+    for (let i = 0; !siblings(); i++) { if (i > 100) throw new Error("the interrupted run never started"); await new Promise((r) => setTimeout(r, 200)); }
+    assert.notEqual(trees(), "");
+    docker(["stop", "-t", "30", appName]);
+    await interrupted;
+    assert.deepEqual([siblings(), trees()], ["", ""], "stopped mid-run: container and tree removed");
+    log("containerized: docker stop mid-run leaves no container and an empty volume");
   } finally {
     S0?.setSandboxSpawn(null);
     for (const s of servers) { s.closeAllConnections(); s.close(); }
-    if (giteaStarted) { try { docker(["rm", "-f", container], 60000); } catch {} }
+    if (APP_IMAGE) {
+      try { docker(["rm", "-f", "-v", appName], 60000); } catch {}
+      try { docker(["volume", "rm", "-f", appVolume], 60000); } catch {}
+    }
+    if (giteaStarted) { try { docker(["rm", "-f", "-v", container], 60000); } catch {} }
     if (!work.startsWith(join(tmpdir(), "codeotter-live-sbx-"))) throw new Error("Unsafe cleanup path");
     rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

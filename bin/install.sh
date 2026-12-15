@@ -28,6 +28,8 @@ mkdir -p "$DIR"
 cd "$DIR"
 curl -fsSL "$RAW/docker-compose.yml" -o docker-compose.yml
 curl -fsSL "$RAW/bin/deploy/caddy.yml" -o caddy.yml
+# Not used until .env names it in COMPOSE_FILE. Releases up to 0.12 have no such file.
+curl -fsSL "$RAW/bin/deploy/sandbox.yml" -o sandbox.yml || true
 
 if [ ! -f .env ]; then
   if [ -n "$DOMAIN" ]; then
