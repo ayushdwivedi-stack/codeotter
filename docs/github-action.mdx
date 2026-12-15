@@ -10,8 +10,8 @@ CodeOtter has two GitHub Actions. They do different jobs, and a repository needs
 | Your situation | Use |
 | --- | --- |
 | You have a model key (or Ollama) and no CodeOtter server | [Standalone action](#standalone-action): `dharmeshgurnani/CodeOtter` |
-| You run a CodeOtter server that GitHub does not send webhooks to | [Server action](#server-action): `dharmeshgurnani/codeotter-action` |
-| You run a CodeOtter server connected with a GitHub App webhook | Neither. The server already reviews each pull request. |
+| You run a CodeOtter server without a GitHub webhook, reachable from the runner, and want reviews to start at once | [Server action](#server-action): `dharmeshgurnani/codeotter-action` |
+| You run a CodeOtter server with a GitHub App webhook, or its 2-minute poll is soon enough | Neither. The server already reviews each pull request. |
 
 | | Standalone action | Server action |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ The action runs `npx codeotter pr <number> --post-comment` on the runner with yo
 
 ## Server action
 
-[CodeOtter Review](https://github.com/marketplace/actions/codeotter-review) on GitHub Marketplace sends a repository's `pull_request` and `issue_comment` events to your CodeOtter server, signed HMAC-SHA256 like a GitHub webhook. The server checks the signature, re-reads the pull request from GitHub and reviews it through its queue, exactly as for an App delivery.
+[CodeOtter Review](https://github.com/marketplace/actions/codeotter-review) on GitHub Marketplace sends a repository's `pull_request` and `issue_comment` events to your CodeOtter server, signed HMAC-SHA256 like a GitHub webhook. The server checks the signature, re-reads the pull request from GitHub and reviews it through its queue, the same as an App delivery. The action forwards only those two events, so replies under inline review comments do not reach the server through it.
 
 Use it when you cannot or do not want to register a GitHub App webhook on your instance. CodeOtter still needs GitHub access to read the pull request and post the review (GitHub App or access token, under **Settings → System → Git providers**).
 
