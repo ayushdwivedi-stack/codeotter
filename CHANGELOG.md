@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Which GitHub Action to use**: the docs and README now compare the standalone action (model key, no server) with the server action (`codeotter-action`) and say who needs which (#206).
+- **Related repositories on Forgejo and Gitea.** Reviews there now include usages of the changed symbols from related repositories. These servers have no code search API, so CodeOtter searches a cached shallow clone of each repository's default branch, limited to 200 MB per clone and 1 GB in total (#185).
 
 ## 0.12.0 (2026-12-15)
 

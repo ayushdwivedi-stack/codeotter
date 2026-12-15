@@ -19,7 +19,9 @@ node test/integration/forges.test.ts --gitea --serve
 
 The suite needs Docker and `.pb/pocketbase` (`.pb/pocketbase.exe` on Windows), or `TEST_PB_BIN`. It starts Forgejo 15, Gitea 1.24.6 and PocketBase with disposable data, uses a deterministic local model, and never writes to the running CodeOtter installation.
 
-It covers each provider on its own and all three together, including real self-hosted OAuth, token isolation, identical repository names, fork PRs, comment upserts and both storage modes. GitHub CLI and OAuth responses are fixtures; real GitHub OAuth credentials are not used.
+It covers each provider on its own and all three together, including real self-hosted OAuth, token isolation, identical repository names, fork PRs, related repositories, comment upserts and both storage modes. GitHub CLI and OAuth responses are fixtures; real GitHub OAuth credentials are not used.
+
+`pnpm test:related` checks related-repository clones alone. It needs only Docker, and runs against Gitea 1.24.6 unless `CODEOTTER_RELATED_IMAGE` names another image, such as `codeberg.org/forgejo/forgejo:15`. CI runs it against both.
 
 ## Outbound limits
 

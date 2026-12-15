@@ -36,5 +36,5 @@ Add the full Gitea repository URL under **Settings → Manage repositories**, th
 ## Limitations
 
 - Validated against Gitea 1.24.6. Server URLs with subpaths are unsupported.
-- The same full-diff re-review and outside-diff analysis limits as Forgejo apply.
+- The same full-diff re-review and outside-diff analysis limits as Forgejo apply. [Related repositories](/docs/review-context#related-repositories) are searched, through [cached shallow clones](/docs/review-context#clones-on-forgejo-and-gitea).
 - Changing a server origin is blocked while repositories, reviews, OAuth configuration or saved OAuth identities depend on it.
