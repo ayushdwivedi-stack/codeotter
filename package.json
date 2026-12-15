@@ -39,6 +39,7 @@
     "test:forgejo": "node test/integration/forges.test.ts",
     "test:gitea": "node test/integration/forges.test.ts --gitea",
     "test:related": "node test/integration/related.test.ts --live",
+    "test:sso": "node test/integration/sso.test.ts --live",
     "test:sandbox": "node test/integration/sandbox.test.ts --live",
     "build": "npm --prefix web install --include=dev --no-audit --no-fund && npm --prefix web run build",
     "lint": "tsc -p .",

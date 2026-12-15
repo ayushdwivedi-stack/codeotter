@@ -19,8 +19,8 @@ export type ListItem = string | { id: string; label: string; icon?: string; meta
 // Table cells are the shared JSON cell (text, badge, icon, mono, info, progress, link); see components/data-table.tsx.
 export type { Cell } from "@/components/data-table";
 // A table row: cells by column key; settings open in the same dialog as list items, actions are row buttons.
-// `toggle` draws a switch in place of the gear: turning it on opens the settings dialog (when there are settings) and
-// saves on its Save; turning it off saves at once.
+// `toggle` draws a switch after the gear: turning it on opens the settings dialog (when there are settings) and saves on
+// its Save; turning it off saves at once. The gear edits a row that is on, and is disabled while it is off.
 // help: a setup guide URL, opened in a new tab from the ? beside the dialog title.
 export type RowSettings = { title?: string; description?: string; help?: string; fields: Field[]; values: Record<string, unknown> };
 export type Row = { id: string; label: string; cells: Record<string, Cell>; actions?: Action[]; settings?: RowSettings; toggle?: boolean; toggleDisabled?: boolean; edited?: boolean };
@@ -249,6 +249,7 @@ function Table({ f, rows, onChange, onSave, onRowAction, busy = "", scope = "" }
             {r.actions?.map((a) => <ActionButton key={a.id} a={a} fallback="outline" lock={lock} busy={busy === `${scope}:${a.id}:${r.id}`} onClick={() => onRowAction?.(r.id, a.id)} />)}
             {r.toggle !== undefined ? (
               <>
+                {r.settings && <ItemSettingsDialog item={r} disabled={!r.toggle || lock} onChange={(values) => commit(r.id, { settings: { ...r.settings!, values } })} />}
                 <Switch
                   aria-label={r.label}
                   className="data-[state=checked]:bg-brand"

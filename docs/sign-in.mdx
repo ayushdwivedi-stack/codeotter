@@ -3,7 +3,7 @@ title: Sign-in providers
 description: Set up GitHub, Forgejo, Gitea, GitLab, Bitbucket, Microsoft and OpenID Connect sign-in, and where to find each client ID and secret.
 ---
 
-Sign-in is configured under **Settings → System → Auth providers**. Each row opens a dialog; the **?** beside its title links to the matching section below. Turn a row on, paste the values from the provider, and save. Turning a row off removes its saved client credentials.
+Sign-in is configured under **Settings → System → Auth providers**. Each row opens a dialog; the **?** beside its title links to the matching section below. Turn a row on, paste the values from the provider, and save. The gear changes a row that is on. Turning a row off removes its saved client credentials.
 
 Sign-in and repository access are independent: people can sign in with one provider and review repositories from another. Repository access is set up under **Settings → System → Git providers**.
 
@@ -85,7 +85,7 @@ Microsoft invites match by email; the tenant's admins assign the addresses. More
 
 ## OpenID Connect (SSO)
 
-Any OpenID Connect identity provider: Okta, Microsoft Entra ID, Google Workspace, Keycloak, Authentik, Auth0 and others.
+Any OpenID Connect identity provider: Okta, Microsoft Entra ID, Google Workspace, Keycloak, Authentik, Auth0 and others. Tested end to end against Keycloak 26.8.2 ([how to run it](/docs/development#enterprise-sso)).
 
 1. In the identity provider, create a **web** (confidential) OpenID Connect application with the redirect URI from the dialog and the `openid`, `email` and `profile` scopes.
 2. Copy its **client ID**, **client secret** and **issuer URL**. CodeOtter reads the endpoints from `<issuer>/.well-known/openid-configuration`. Common issuers:
