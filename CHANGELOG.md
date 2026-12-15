@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Which GitHub Action to use**: the docs and README now compare the standalone action (model key, no server) with the server action (`codeotter-action`) and say who needs which (#206).
+
 ## 0.12.0 (2026-12-15)
 
 ### Contributors
