@@ -4,20 +4,23 @@
 //   - commands come only from Repository settings (repoSettings[repo].sandbox, admin or owner), never from the model,
 //     the pull request's files or .codeotter.json; the model only picks which admin-listed test targets to pass, and
 //     every pick is checked against that list;
-//   - the head is fetched on the host (credentials in git's environment for that one process, redirects refused), the
+//   - CodeOtter itself fetches the head (credentials in git's environment for that one process, redirects refused), the
 //     fetched commit must be the reviewed SHA, and the container gets the tree only: no credentials, no host
 //     environment, no Docker socket;
 //   - `docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges`, a non-root user,
 //     CPU / memory / process limits, one wall-clock limit for the whole run and an output cap. The setup command may
 //     have network only when the admin turned it on; the test command never does;
 //   - a time-out or an abort kills the container (docker rm -f) and the temp tree is always removed.
+// When CodeOtter runs in its own container, the test container is a sibling on the daemon the operator gave it
+// (bin/deploy/sandbox.yml), and the daemon cannot see CodeOtter's files. The tree then sits on a named volume both
+// mount: CodeOtter all of it, a test container only its own run's subpath.
 // Never throws from runSandbox(): a failure is a status the review page shows; nothing is made up.
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { store } from "./store.ts";
 import { askModel, askSystemOne } from "./models.ts";
 import type { LlmConfig, S1Config, S1Questions } from "./models.ts";
@@ -71,9 +74,21 @@ export type SpawnFn = (cmd: string, args: string[], opts: SpawnOptions) => Child
 let spawnFn: SpawnFn = spawn;
 export const setSandboxSpawn = (fn: SpawnFn | null): void => { spawnFn = fn || spawn; dockerCache = null; };
 const DOCKER = process.env.CODEOTTER_DOCKER || "docker";
-// Where runs check out the head. The bind mount's source is read by the Docker daemon: when CodeOtter itself runs in a
-// container on the host's socket, point this at a directory mounted at the same path on both sides.
+// Where runs check out the head. The bind mount's source is read by the Docker daemon, so in a container this is either
+// the mount point of the volume named by CODEOTTER_SANDBOX_VOLUME, or a directory mounted at the same path on both sides.
 const SANDBOX_ROOT = process.env.CODEOTTER_SANDBOX_DIR || tmpdir();
+const SANDBOX_VOLUME = process.env.CODEOTTER_SANDBOX_VOLUME || "";
+const VOLUME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,200}$/;
+// What a containerized CodeOtter (the image sets CODEOTTER_CONTAINER) lacks to start sibling containers; "" when nothing.
+export function containerSetup(env: NodeJS.ProcessEnv = process.env, hasSocket: () => boolean = () => existsSync("/var/run/docker.sock")): string {
+  const volume = env.CODEOTTER_SANDBOX_VOLUME || "";
+  if (volume && !VOLUME_RE.test(volume)) return "CODEOTTER_SANDBOX_VOLUME is not a volume name";
+  if (volume && !env.CODEOTTER_SANDBOX_DIR) return "CODEOTTER_SANDBOX_VOLUME needs CODEOTTER_SANDBOX_DIR, its mount point";
+  if (env.CODEOTTER_CONTAINER !== "1") return "";
+  if (!env.DOCKER_HOST && !env.DOCKER_CONTEXT && !hasSocket()) return "this container has no Docker socket. Compose: add sandbox.yml. Render, Railway and other platforms without Docker access cannot run sandboxes";
+  if (!env.CODEOTTER_SANDBOX_DIR) return "CODEOTTER_SANDBOX_DIR and CODEOTTER_SANDBOX_VOLUME are not set. Compose: add sandbox.yml";
+  return "";
+}
 // The docker CLI needs to find its daemon and its config, nothing else.
 export function dockerEnv(src: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const keep = ["PATH", "Path", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "XDG_RUNTIME_DIR"];
@@ -109,19 +124,30 @@ export function exec(cmd: string, args: string[], { env, timeoutMs, signal, cap 
   });
 }
 
-// Docker on this host: `docker version` answered by the daemon. Cached for a minute.
+// The daemon runs would use: reachable, new enough to mount a volume's subpath (Engine 26), and able to enforce the
+// limits (a rootless daemon without cgroup delegation only warns and drops them). Cached for a minute.
 export interface DockerStatus { ok: boolean; version: string; error: string; }
 let dockerCache: { at: number; status: Promise<DockerStatus> } | null = null;
 export function dockerStatus(): Promise<DockerStatus> {
   if (dockerCache && Date.now() - dockerCache.at < 60000) return dockerCache.status;
-  const status = exec(DOCKER, ["version", "--format", "{{.Server.Version}}"], { env: dockerEnv(), timeoutMs: 8000, cap: 2000 })
-    .then((r): DockerStatus => {
-      const v = r.out.trim().split("\n").pop() || "";
-      if (r.code === 0 && /^\d+\.\d+/.test(v)) return { ok: true, version: v, error: "" };
-      return { ok: false, version: "", error: r.timedOut ? "docker version timed out" : oneLine(r.out, 200) || `docker version exited ${r.code}` };
-    }, (e: NodeJS.ErrnoException) => ({ ok: false, version: "", error: e.code === "ENOENT" ? "docker not found on PATH" : e.message }));
+  const status = checkDocker().catch((e: NodeJS.ErrnoException): DockerStatus => ({ ok: false, version: "", error: e.code === "ENOENT" ? "docker not found on PATH" : e.message }));
   dockerCache = { at: Date.now(), status };
   return status;
+}
+async function checkDocker(): Promise<DockerStatus> {
+  const no = (error: string): DockerStatus => ({ ok: false, version: "", error });
+  const setup = containerSetup();
+  if (setup) return no(setup);
+  const ask = (args: string[]) => exec(DOCKER, args, { env: dockerEnv(), timeoutMs: 8000, cap: 2000 });
+  const v = await ask(["version", "--format", "{{.Server.Version}}"]);
+  const version = v.out.trim().split("\n").pop() || "";
+  if (v.code !== 0 || !/^\d+\.\d+/.test(version)) return no(v.timedOut ? "docker version timed out" : oneLine(v.out, 200) || `docker version exited ${v.code}`);
+  if (SANDBOX_VOLUME && parseInt(version, 10) < 26) return no(`Docker Engine 26 or later needed, this is ${version}`);
+  const i = await ask(["info", "--format", "{{.MemoryLimit}} {{.CPUCfsQuota}} {{.PidsLimit}}"]);
+  const can = (i.out.trim().split("\n").pop() || "").split(" ");
+  if (i.code !== 0 || can.length !== 3) return no(i.timedOut ? "docker info timed out" : oneLine(i.out, 200) || `docker info exited ${i.code}`);
+  const missing = ["memory", "CPU", "process"].filter((_, n) => can[n] !== "true");
+  return missing.length ? no(`the daemon cannot enforce ${missing.join(", ")} limits (cgroup controllers not delegated)`) : { ok: true, version, error: "" };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -170,7 +196,8 @@ export async function chooseTargets(files: string[], allowed: string[], llm: Llm
 
 // ---------------------------------------------------------------------------------------------------------------------
 // docker run argv. `script` is the admin's command; targets go after it as "$@", so the shell never parses them.
-export interface StepSpec { name: string; image: string; dir: string; script: string; args: string[]; network: boolean; user: string; }
+// `dir` is the tree: a path the daemon can read, or with `volume` a path inside that volume. Only the tree is mounted.
+export interface StepSpec { name: string; image: string; dir: string; volume?: string; script: string; args: string[]; network: boolean; user: string; }
 export function dockerRunArgs(s: StepSpec): string[] {
   if (/[,=]/.test(s.dir)) throw new Error("The sandbox directory path holds a comma or equals sign");
   return [
@@ -187,7 +214,7 @@ export function dockerRunArgs(s: StepSpec): string[] {
     "--pids-limit", String(LIMITS.pids),
     "--ulimit", `nofile=${LIMITS.nofile}:${LIMITS.nofile}`,
     "--tmpfs", `/tmp:rw,nosuid,nodev,size=${LIMITS.tmp}`,
-    "--mount", `type=bind,source=${s.dir},target=/work`,
+    "--mount", s.volume ? `type=volume,source=${s.volume},volume-subpath=${s.dir},volume-nocopy,target=/work` : `type=bind,source=${s.dir},target=/work`,
     "--workdir", "/work",
     "--env", "HOME=/tmp",
     "--env", "CI=true",
@@ -206,6 +233,7 @@ export const containerUser = (): string => {
 
 // Containers still running, killed on exit or by their run's time-out.
 const live = new Set<string>();
+const trees = new Set<string>(); // their temp trees: a named volume outlives this process
 const rmOnce = (name: string): Promise<void> => new Promise((res) => {
   const t = setTimeout(res, 20000);
   const end = () => { clearTimeout(t); res(); };
@@ -229,6 +257,8 @@ export function stopSandboxes(): void {
     live.delete(name);
     try { execFileSync(DOCKER, ["rm", "-f", name], { env: dockerEnv(), stdio: "ignore", windowsHide: true, timeout: 10000 }); } catch {}
   }
+  for (const base of trees) { try { rmSync(base, { recursive: true, force: true }); } catch {} }
+  trees.clear();
 }
 process.on("exit", stopSandboxes);
 
@@ -365,6 +395,7 @@ export async function runSandbox({ settings: s, sha, source, files, llm = null, 
     }
     if (signal?.aborted) return done("error", "Cancelled");
     base = mkdtempSync(join(SANDBOX_ROOT, "codeotter-sandbox-"));
+    trees.add(base);
     const home = join(base, "home");
     const dir = join(base, "work");
     mkdirSync(home, { recursive: true });
@@ -374,6 +405,7 @@ export async function runSandbox({ settings: s, sha, source, files, llm = null, 
     await checkout(src, sha, dir, home, Math.min(left(), 300000), signal);
     rmSync(join(dir, ".git", "FETCH_HEAD"), { force: true });
     const user = containerUser();
+    const tree = SANDBOX_VOLUME ? { volume: SANDBOX_VOLUME, dir: `${basename(base)}/work` } : { dir };
     if (typeof process.getuid === "function" && process.getuid() === 0) await chownTree(dir);
     const steps: { step: "setup" | "test"; script: string; args: string[]; network: boolean }[] = [
       ...(s.setup ? [{ step: "setup" as const, script: s.setup, args: [], network: s.setupNetwork }] : []),
@@ -387,7 +419,7 @@ export async function runSandbox({ settings: s, sha, source, files, llm = null, 
       const t0 = Date.now();
       let r: ExecResult;
       try {
-        r = await exec(DOCKER, dockerRunArgs({ name, image: s.image, dir, script: st.script, args: st.args, network: st.network, user }), { env: dockerEnv(), timeoutMs: left(), signal, onKill: () => { removals.push(removeContainer(name)); } });
+        r = await exec(DOCKER, dockerRunArgs({ name, image: s.image, ...tree, script: st.script, args: st.args, network: st.network, user }), { env: dockerEnv(), timeoutMs: left(), signal, onKill: () => { removals.push(removeContainer(name)); } });
       } finally {
         live.delete(name);
       }
@@ -415,10 +447,11 @@ export async function runSandbox({ settings: s, sha, source, files, llm = null, 
     // the container first, then its tree (a running container could still write into it; Windows refuses to delete
     // files it holds open)
     await Promise.all(removals);
+    trees.delete(base);
     if (base) { try { rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.warn(`[sandbox] could not remove ${base}: ${e instanceof Error ? e.message : e}`); } }
   }
 }
-// As root on the host, the container runs as nobody: the tree has to be theirs.
+// As root (the Docker image, or a root shell), the container runs as nobody: the tree has to be theirs.
 async function chownTree(dir: string): Promise<void> {
   const r = await exec("chown", ["-hR", "65534:65534", dir], { env: { PATH: process.env.PATH || "/usr/bin:/bin" }, timeoutMs: 60000, cap: 2000 }).catch(() => null);
   if (r?.code === 0) return;

@@ -18,7 +18,7 @@ services:
     container_name: codeotter-watchtower
     image: nickfedor/watchtower:latest
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${CODEOTTER_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
     environment:
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_CLEANUP: "true"

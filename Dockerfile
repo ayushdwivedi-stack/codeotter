@@ -40,6 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     | tar -xz -C /usr/local/bin --strip-components=2 "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# Client only, for sandbox runs on a daemon the operator connects (bin/deploy/sandbox.yml). Nothing uses it by default.
+COPY --from=docker:29.10.2-cli /usr/local/bin/docker /usr/local/bin/docker
+
 WORKDIR /app
 COPY package.json ./
 COPY bin ./bin
@@ -50,7 +53,7 @@ RUN chmod +x /app/tui/codeotter.ts /app/bin/start.sh \
  && ln -s /app/tui/codeotter.ts /usr/local/bin/codeotter
 COPY --from=web /app/web/dist ./web/dist
 
-ENV PB_URL=http://127.0.0.1:8090 PORT=4747 PR_SCORER_DATA=/app/pb_data/local S1_DEVICE=cpu PR_SCORER_PYTHON=python3
+ENV PB_URL=http://127.0.0.1:8090 PORT=4747 PR_SCORER_DATA=/app/pb_data/local S1_DEVICE=cpu PR_SCORER_PYTHON=python3 CODEOTTER_CONTAINER=1
 EXPOSE 4747 8090
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -sf http://127.0.0.1:4747/healthz >/dev/null || exit 1
 VOLUME ["/app/pb_data"]

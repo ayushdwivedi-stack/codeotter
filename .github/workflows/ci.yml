@@ -56,7 +56,7 @@ jobs:
         run: npm run test:pack
   sandbox-docker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -66,11 +66,14 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
+      - name: Build the image (CodeOtter in a container is tested too)
+        run: docker build -t codeotter:sandbox-test .
       - name: Sandbox runs on the runner's Docker daemon (live ${{ matrix.server }}, every provider's ref layout)
         run: node --test --test-reporter=spec test/integration/sandbox.test.ts
         env:
           CODEOTTER_LIVE_DOCKER: "1"
           CODEOTTER_SANDBOX_GITEA_IMAGE: ${{ matrix.server }}
+          CODEOTTER_SANDBOX_IMAGE: codeotter:sandbox-test
       - name: Related repositories (live ${{ matrix.server }}, cached clones)
         run: node --test --test-reporter=spec test/integration/related.test.ts
         env:

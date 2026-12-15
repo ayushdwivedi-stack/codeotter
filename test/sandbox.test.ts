@@ -34,6 +34,7 @@ test("sandbox run", async (ctx) => {
   const calls: Call[] = [];
   let runReply: Reply = { code: 0, out: "ok 1 - adds\n" };
   let dockerUp = true;
+  let limits = "true true true";
   const fake = (cmd: string, args: string[], opts: SpawnOptions): ChildProcess => {
     calls.push({ cmd, args, env: { ...(opts.env || {}) } });
     const p = new EventEmitter() as ChildProcess & EventEmitter;
@@ -41,6 +42,7 @@ test("sandbox run", async (ctx) => {
     Object.assign(p, { stdout, stderr, kill: () => { setImmediate(() => p.emit("close", null)); return true; } });
     let reply: Reply = { code: 0, out: "" };
     if (cmd === "docker" && args[0] === "version") reply = dockerUp ? { code: 0, out: "27.3.1\n" } : { code: 1, out: "Cannot connect to the Docker daemon\n" };
+    else if (cmd === "docker" && args[0] === "info") reply = { code: 0, out: `${limits}\n` };
     else if (cmd === "docker" && args[0] === "run") reply = args.includes("npm ci") ? { code: 0, out: "added 1 package\n" } : runReply;
     else if (cmd === "git" && args.includes("rev-parse")) reply = { code: 0, out: `${SHA}\n` };
     if (reply !== "hang") {
@@ -82,6 +84,26 @@ test("sandbox run", async (ctx) => {
     assert.equal(S.dockerRunArgs({ name: "n", image: "i", dir: "/d", script: "npm ci", args: [], network: true, user: "65534:65534" })[S.dockerRunArgs({ name: "n", image: "i", dir: "/d", script: "npm ci", args: [], network: true, user: "65534:65534" }).indexOf("--network") + 1], "bridge");
     assert.throws(() => S.dockerRunArgs({ name: "n", image: "i", dir: "/d,readonly=false", script: "x", args: [], network: false, user: "1:1" }));
     ctx.diagnostic("docker argv: network none, limits, non-root, targets as positional args");
+
+    // CodeOtter in a container: the run's own subpath of the shared volume is the only mount, everything else is the same.
+    const step = { name: "n", image: "i", script: "x", args: [], network: false, user: "65534:65534" };
+    const inVolume = S.dockerRunArgs({ ...step, dir: "codeotter-sandbox-x/work", volume: "codeotter_sandbox" });
+    const onHost = S.dockerRunArgs({ ...step, dir: "/d" });
+    const at = onHost.indexOf("--mount") + 1;
+    assert.equal(inVolume[at], "type=volume,source=codeotter_sandbox,volume-subpath=codeotter-sandbox-x/work,volume-nocopy,target=/work");
+    assert.deepEqual(inVolume.toSpliced(at, 1), onHost.toSpliced(at, 1));
+    const image = { CODEOTTER_CONTAINER: "1" }, shared = { CODEOTTER_SANDBOX_DIR: "/sandbox", CODEOTTER_SANDBOX_VOLUME: "codeotter_sandbox" };
+    const yes = () => true, no = () => false;
+    assert.equal(S.containerSetup({}, no), "", "on a host the CLI finds its daemon");
+    assert.match(S.containerSetup(image, no), /no Docker socket.*Render, Railway/);
+    assert.match(S.containerSetup({ ...image, ...shared }, no), /no Docker socket/);
+    assert.match(S.containerSetup(image, yes), /CODEOTTER_SANDBOX_DIR/, "a bare socket is not enough: the daemon cannot see this container's /tmp");
+    assert.equal(S.containerSetup({ ...image, ...shared }, yes), "");
+    assert.equal(S.containerSetup({ ...image, ...shared, DOCKER_HOST: "tcp://proxy:2375" }, no), "");
+    assert.equal(S.containerSetup({ ...image, CODEOTTER_SANDBOX_DIR: "/srv/sandbox" }, yes), "", "same path on both sides");
+    assert.match(S.containerSetup({ ...image, CODEOTTER_SANDBOX_DIR: "/sandbox", CODEOTTER_SANDBOX_VOLUME: "v,target=/x" }, yes), /not a volume name/);
+    assert.match(S.containerSetup({ CODEOTTER_SANDBOX_VOLUME: "v" }, yes), /needs CODEOTTER_SANDBOX_DIR/);
+    ctx.diagnostic("containerized: one volume subpath mounted, missing socket or volume named");
 
     // No host environment: docker and git children get an allow-list, never the server's secrets.
     const denv = S.dockerEnv({ PATH: "/bin", DOCKER_HOST: "unix:///x", GH_TOKEN: "t", OPENAI_API_KEY: "k", SECRET_FROM_HOST: "s" });
@@ -183,6 +205,18 @@ test("sandbox run", async (ctx) => {
     assert.match(down.error || "", /Docker not reachable/);
     assert.deepEqual(calls.map((c) => c.args[0]), ["version"]);
     ctx.diagnostic("docker down: error shown, nothing run");
+
+    // A daemon that would silently drop a limit (rootless without cgroup delegation) is refused.
+    S.setSandboxSpawn(fake);
+    dockerUp = true;
+    limits = "true false true";
+    calls.length = 0;
+    const weak = await S.runSandbox({ settings, sha: SHA, source, files: [] });
+    assert.equal(weak.status, "error");
+    assert.match(weak.error || "", /cannot enforce CPU limits/);
+    assert(!calls.some((c) => c.args[0] === "run"));
+    limits = "true true true";
+    ctx.diagnostic("daemon without limits: refused");
 
     // Evidence: the language model's prompt marks the output untrusted and cannot have its fence broken; System One
     // gets the same facts; a run that did not happen is said so, not made up.
