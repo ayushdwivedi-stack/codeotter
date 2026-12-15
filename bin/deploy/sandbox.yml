@@ -1,0 +1,21 @@
+# Opt-in: sandbox runs (a repository's test command on the pull request head) from the CodeOtter container.
+#
+# WARNING: this hands CodeOtter a Docker socket. Whoever controls that socket controls everything its daemon can:
+# with the system daemon that is root on this host. Prefer a rootless daemon under its own user and set
+# CODEOTTER_DOCKER_SOCK to its socket. https://docs.codeotter.io/docs/review-context#sandbox-runs-in-docker
+#
+# Use: COMPOSE_FILE=docker-compose.yml:sandbox.yml in .env (after :caddy.yml when you have it), or from a clone
+#   docker compose -f docker-compose.yml -f bin/deploy/sandbox.yml up -d
+# The test containers get neither the socket nor this volume, only their own run's directory on it.
+services:
+  codeotter:
+    environment:
+      CODEOTTER_SANDBOX_DIR: /sandbox
+      CODEOTTER_SANDBOX_VOLUME: codeotter_sandbox
+    volumes:
+      - ${CODEOTTER_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - sandbox:/sandbox
+
+volumes:
+  sandbox:
+    name: codeotter_sandbox

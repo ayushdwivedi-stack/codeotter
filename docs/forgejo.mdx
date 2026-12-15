@@ -54,4 +54,4 @@ Select the organization marked **Forgejo**, open a PR, and review it with the sa
 
 - Targets Forgejo 15. Server origins with subpaths are not supported.
 - Re-reviews use the full PR diff plus commit history; CodeOtter does not claim an incremental patch when the API does not supply one.
-- Outside-diff analysis (GitHub code search and local checkout) is not run against Forgejo repositories.
+- Outside-diff analysis (GitHub code search and local checkout) is not run against the pull request's own Forgejo repository. [Related repositories](/docs/review-context#related-repositories) are searched, through [cached shallow clones](/docs/review-context#clones-on-forgejo-and-gitea).

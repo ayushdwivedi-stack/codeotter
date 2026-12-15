@@ -160,7 +160,7 @@ export const ENV_DEFAULTS: LlmDefaults = process.env.LLM_BASE_URL
 // Local models (models.json): open-weight System One models served by the `laya` runtime (ggmlc) as a sidecar,
 // downloaded with one click into DATA_DIR. Same /v1/systemone contract as Jev, so scoring code does not change.
 const CATALOG = JSON.parse(readFileSync(join(import.meta.dirname, "models.json"), "utf8")) as ModelCatalog;
-const DATA_DIR = process.env.PR_SCORER_DATA || join(CODEOTTER_HOME, ".local");
+export const DATA_DIR = process.env.PR_SCORER_DATA || join(CODEOTTER_HOME, ".local");
 export const LOCAL: Record<string, LocalModel> = Object.fromEntries(CATALOG.models.map((m) => [m.id, m])); // both kinds: "s1" (typed) and "llm" (chat)
 export const LOCAL_S1 = CATALOG.models.filter((m) => m.kind === "s1");
 // Shown beside small-context System One models wherever they are picked: they read only part of a large pull request.

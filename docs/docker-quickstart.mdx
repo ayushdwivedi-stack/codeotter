@@ -29,6 +29,73 @@ The script installs Docker, writes `/opt/codeotter/.env` with a generated Pocket
 - **Render** needs a paid instance type, because only paid instances keep a disk. Render does not follow `:latest`, so redeploy to update.
 - Sign in right after deploying: the first account becomes the owner.
 
+## Deploy templates
+
+Templates for other platforms are in [`bin/deploy/`](https://github.com/dharmeshgurnani/CodeOtter/tree/main/bin/deploy). Download the file and follow the steps.
+
+### AWS (CloudFormation)
+
+[`aws.yaml`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/aws.yaml) creates an Ubuntu 24.04 EC2 instance (`t3.large`, 64 GB encrypted disk) with an Elastic IP in the region's default VPC, and runs `bin/install.sh` on first boot.
+
+<Steps>
+<Step>
+### Create the stack
+In the CloudFormation console choose **Create stack → With new resources → Upload a template file** and pick `aws.yaml`. Or with the AWS CLI:
+
+```bash
+aws cloudformation create-stack --stack-name codeotter --template-body file://aws.yaml \
+  --parameters ParameterKey=Domain,ParameterValue=review.example.com
+```
+</Step>
+<Step>
+### Set the parameters
+All are optional. `Domain` turns on HTTPS; without it CodeOtter is served on `http://<ip>:4747`. `KeyName` (an existing EC2 key pair) opens port 22, limited to `SshCidr`.
+</Step>
+<Step>
+### Point the domain
+Create a DNS A record from the domain to the stack's `PublicIp` output. Caddy retries until the certificate is issued.
+</Step>
+<Step>
+### Open the Url output
+The install finishes a few minutes after the stack does. Its log on the instance is `/var/log/cloud-init-output.log`.
+</Step>
+</Steps>
+
+<Callout type="warn" title="The instance holds your data">
+  Deleting the stack deletes the instance and its disk. Updating the stack can replace the instance with an empty one
+  when Canonical has published a newer Ubuntu image; the old instance is kept. CodeOtter updates itself through
+  Watchtower, so no stack update is needed for a new release.
+</Callout>
+
+### Linode (StackScript)
+
+1. Open [cloud.linode.com/stackscripts/create](https://cloud.linode.com/stackscripts/create), paste [`linode-stackscript.sh`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/linode-stackscript.sh) and select **Ubuntu 24.04 LTS** as the target image.
+2. Deploy a Linode from it (8 GB or more for local models). All fields are optional: without a domain, CodeOtter uses HTTPS on the Linode's own `<ip-with-dashes>.ip.linodeusercontent.com` address.
+
+### Coolify
+
+1. In your project choose **New Resource → Docker Compose Empty** and paste [`coolify.yaml`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/coolify.yaml).
+2. Set `GH_TOKEN` and the model keys under **Environment Variables**, or later in the app. Coolify generates the domain, `APP_URL` and the PocketBase password.
+3. Deploy.
+
+### Dokploy
+
+1. Create a **Compose** service with the **Raw** provider and paste [`docker-compose.yml`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/dokploy/docker-compose.yml) from `bin/deploy/dokploy/`.
+2. Under **Environment**, set `APP_URL` to the address you will use and `PB_ADMIN_PASSWORD` to a random password. `GH_TOKEN` and the model keys are optional.
+3. Under **Domains**, add the domain for service `codeotter`, port `4747`, then deploy.
+
+The Coolify and Dokploy templates pin a release and leave out Watchtower: to update, change the image tag and redeploy. Port `8090` (PocketBase admin) is not published.
+
+### DigitalOcean (Packer)
+
+[`digitalocean.pkr.hcl`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/digitalocean.pkr.hcl) builds a Droplet snapshot that installs CodeOtter on first boot. For a single Droplet, use the install script above.
+
+```bash
+export DIGITALOCEAN_TOKEN=...
+packer init digitalocean.pkr.hcl
+packer build digitalocean.pkr.hcl
+```
+
 ## The Compose file
 
 `docker-compose.yml` ships in the repository root. Two services share the `pb_data` named volume where PocketBase stores auth and persistent state:
@@ -50,7 +117,7 @@ services:
   watchtower:
     image: nickfedor/watchtower:latest
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${CODEOTTER_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
     environment:
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_CLEANUP: "true"
@@ -66,6 +133,10 @@ cp .env.example .env       # Set GH_TOKEN and optional model keys
 docker compose up -d       # Dashboard on http://localhost:4747
 ```
 
+## Sandbox runs
+
+A [sandbox run](/docs/review-context#sandbox-run) executes a repository's tests in a container, so CodeOtter needs a Docker socket for it. That is off by default because the system socket is root on the host. The `sandbox.yml` override turns it on; read [Sandbox runs in Docker](/docs/review-context#sandbox-runs-in-docker) first. Render and Railway cannot run sandboxes.
+
 ## Environment variables
 
 | Variable | Required | Purpose |
@@ -80,6 +151,7 @@ docker compose up -d       # Dashboard on http://localhost:4747
 | `AZURE_DEVOPS_TOKEN`, `AZURE_DEVOPS_ORGS` | No | Enable [Azure DevOps](/docs/azure-devops): a personal access token and a comma-separated list of organizations. |
 | `APP_URL` | For a public deploy | The address of this installation that git servers and browsers can reach. See [Webhooks](#webhooks). |
 | `CODEOTTER_AUDIT_MAX`, `CODEOTTER_AUDIT_DAYS` | No | [Audit log](/docs/accounts-and-roles#audit-log) retention: the newest entries kept (default 10000, at least 100) and the days they are kept (default 180). |
+| `CODEOTTER_DOCKER_SOCK` | No | The host path of the Docker socket that Watchtower and `sandbox.yml` mount (default `/var/run/docker.sock`). Set it for a rootless daemon. |
 | `CODEOTTER_UPDATE_CHECK` | No | Set to `0` to stop checking GitHub Releases for new versions. |
 | `CODEOTTER_HIDE_ATTRIBUTION` | No | Set to `1` to leave out the line "Reviewed by CodeOtter, open-source self-hosted AI code review. ⭐ if it helped." that CodeOtter adds under the footer link of these pull request comments: the scores comment, the review summary, the triage comment, and the Describe, Improve, Ask, Docs and Changelog comments. The line is shown by default, and any other value keeps it. It is plain markdown (italic, no HTML) in the comment, so it renders the same on every git provider, and adds no telemetry. Set it in `.env` or the server's environment, or in `$CODEOTTER_HOME/.env` outside Docker ([`CODEOTTER_HOME`](/docs/cli#configuration)). |
 | `PR_SCORER_RECOVERY` | No | If you are locked out, restart with `PR_SCORER_RECOVERY=1`, fix the sign-in, then unset it: while it is set, anyone who reaches the port without signing in is treated as owner. |

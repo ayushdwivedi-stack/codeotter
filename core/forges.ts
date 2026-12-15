@@ -181,6 +181,8 @@ export interface Forge {
   compare(repo: string, from: string, to: string): Promise<string>;
   // Code search in one repository's default branch (related-repository context). null: the server has no code search API.
   searchCode(repo: string, term: string, limit?: number): Promise<CodeHit[] | null>;
+  // Where to clone a repository's default branch from, on a server without a code search API (core/clones.ts searches it).
+  cloneSource?(repo: string): GitFetch;
   issue(repo: string, n: number): Promise<ForgeIssue | null>;
   status(repo: string, sha: string, s: CommitStatus, n?: number): Promise<unknown>;
   comments(repo: string, n: number): Promise<ForgeComment[]>;
@@ -210,8 +212,8 @@ export interface Forge {
   hookMeta(h: HookHeaders): HookMeta;
   hookBody?(x: unknown): { event: string; delivery: string };
   route?(event: string, x: unknown): RoutedHook | null;
-  // /fix stacked: a fix branch and pull request. Left out where the API cannot commit files as JSON (Bitbucket).
-  stacked?: StackedOps;
+  // /fix stacked: a fix branch and pull request.
+  stacked: StackedOps;
 }
 // <stacked-types>
 // One file of a fix commit, at its full new text.
@@ -266,9 +268,10 @@ async function http(f: AuthedConfig, url: string, { method = "GET", body, as = "
         authorization: f.auth(),
         accept: as === "json" ? "application/json" : "*/*",
         "user-agent": "CodeOtter",
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        // fetch names a form's multipart boundary itself
+        ...(body !== undefined && !(body instanceof FormData) ? { "content-type": "application/json" } : {}),
       },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(body !== undefined ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
     });
     if (res.status < 300 || res.status >= 400) break;
     const location = res.headers.get("location");
@@ -514,7 +517,12 @@ function gitea(id: string, f: AuthedConfig): Forge {
       const rows = await api<GiteaCommit[]>(`${r(repo)}/commits?sha=${enc(branch)}&limit=${n}`);
       return (Array.isArray(rows) ? rows : []).map((c) => ({ sha: String(c.sha || "").slice(0, 7), message: firstLine(c.commit?.message).trim(), author: c.author?.login || c.commit?.author?.name || "" }));
     },
-    searchCode: async () => null, // Forgejo/Gitea expose no code search API
+    searchCode: async () => null, // Forgejo/Gitea expose no code search API: cloneSource instead
+    cloneSource(repo) {
+      if (!f.url) throw new Error(`Set the ${f.label} server under Admin / Git providers`);
+      if (!f.token) throw new Error(`Configure an access token in Admin / Git providers / ${f.label}`);
+      return { url: `${f.url}/${native(repo)}.git`, header: f.auth(), ref: "HEAD" };
+    },
     async compare(repo, from, to) {
       const cmp = await api<{ files?: { filename?: string; patch?: string }[] } | null>(`${r(repo)}/compare/${enc(from)}...${enc(to)}`);
       return (cmp?.files || []).filter((x) => x?.filename && x?.patch).map((x) => `diff --git a/${x.filename} b/${x.filename}\n--- a/${x.filename}\n+++ b/${x.filename}\n${x.patch}`).join("\n\n");
@@ -719,6 +727,8 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
     return { reviewedBy: done.map((x) => login(x?.user)), reviewRequests: (p.reviewers || []).filter((u) => !!u && !doneIds.has(who(u))).map(login) };
   };
   const toComment = (c: BbComment, n: number) => comment({ id: c.id, body: c.content?.raw, created_at: c.created_on, prNumber: n, userId: c.user?.account_id || c.user?.uuid, login: login(c.user) });
+  // The source branch lives in the destination repository: not a fork.
+  const ownBranch = (p: BbPull) => !!nativeOf(p.source?.repository) && nativeOf(p.source?.repository) === nativeOf(p.destination?.repository);
   const topLevel = (c: BbComment) => !c.inline && !c.parent && !c.deleted;
   return {
     id, kind: "bitbucket", api, list, normalize,
@@ -870,6 +880,51 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       const hooks = await list<BbHook>(`${r(repo)}/hooks`).catch((): BbHook[] => []);
       for (const h of hooks) if (h?.url === url && /^\{[0-9a-f-]+\}$/i.test(String(h.uuid || ""))) await api(`${r(repo)}/hooks/${enc(h.uuid)}`, { method: "DELETE" }).catch(() => {});
     },
+    // The src API commits multipart file parts on a branch, made at `parents` when it is new; an existing one is never moved:
+    // a re-run adds a commit on top. An upload drops the executable bit and turns a symbolic link into a file, so those are refused.
+    stacked: {
+      // a deleted fork has no source repository
+      async fork(repo, n) {
+        const p = await api<BbPull>(`${r(repo)}/pullrequests/${n}`);
+        return !ownBranch(p);
+      },
+      async findFixPr(repo, base, prefix) {
+        const p = (await list<BbPull>(`${r(repo)}/pullrequests?state=OPEN`)).find((x) => x.destination?.branch?.name === base && String(x.source?.branch?.name || "").startsWith(prefix) && FIX_BRANCH_RE.test(String(x.source?.branch?.name)) && ownBranch(x));
+        return p ? { number: p.id, url: `https://bitbucket.org/${native(repo)}/pull-requests/${p.id}`, branch: String(p.source?.branch?.name) } : null;
+      },
+      async commit(repo, c) {
+        if (!isSha(c.headSha) || !FIX_BRANCH_RE.test(c.branch)) throw new Error("Invalid head commit or branch");
+        // a form field name cannot carry a quote or a line break unchanged
+        if (c.files.some((x) => !safeFile(x.path) || /["\r\n]/.test(x.path))) throw new Error("Invalid file path");
+        const at = await orNull(api<{ target?: { hash?: string } } | null>(`${r(repo)}/refs/branches/${encPath(c.branch)}`));
+        const parent = at ? String(at.target?.hash || "") : c.headSha;
+        if (!isSha(parent)) throw new Error(`Could not read ${c.branch}`);
+        const form = new FormData();
+        form.append("message", c.message);
+        form.append("branch", c.branch);
+        form.append("parents", parent); // 409 when the branch has moved since
+        let changed = false;
+        for (const x of c.files) {
+          const src = `${r(repo)}/src/${parent}/${encPath(x.path)}`;
+          if (at && (await orNull(api<string>(src, { as: "text" }))) === x.content) continue;
+          const meta = await orNull(api<{ attributes?: unknown } | null>(`${src}?format=meta`));
+          if (/\b(?:executable|link)\b/.test(String(meta?.attributes ?? ""))) throw new Error(`${x.path} is executable or a symbolic link, which the Bitbucket commit API would not keep. Use /fix for suggestions`);
+          // the leading slash keeps a file named "message" or "branch" apart from those fields
+          form.append(`/${x.path}`, new Blob([x.content]), x.path.split("/").pop());
+          changed = true;
+        }
+        if (changed) await api(`${r(repo)}/src`, { method: "POST", body: form });
+      },
+      async openPr(repo, o) {
+        const p = await api<BbPull>(`${r(repo)}/pullrequests`, { method: "POST", body: { title: o.title, description: o.body, source: { branch: { name: o.branch } }, destination: { branch: { name: o.base } }, close_source_branch: true } });
+        return { number: p.id, url: `https://bitbucket.org/${native(repo)}/pull-requests/${p.id}`, branch: o.branch };
+      },
+      // an update without reviewers clears them
+      async editPr(repo, n, o) {
+        const p = await api<BbPull>(`${r(repo)}/pullrequests/${n}`);
+        return api(`${r(repo)}/pullrequests/${n}`, { method: "PUT", body: { title: o.title, description: o.body, reviewers: (p.reviewers || []).flatMap((u) => (u?.uuid ? [{ uuid: u.uuid }] : [])) } });
+      },
+    },
     hookMeta: (h) => ({ event: String(h["x-event-key"] || ""), delivery: String(h["x-request-uuid"] || ""), signature: h["x-hub-signature"] }),
     // -> { repo, pr } | { repo, comment } | null
     route(event: string, x: BbEvent | null | undefined) {
@@ -901,6 +956,7 @@ interface DcComment { id: number; text?: string; createdDate?: number; author?: 
 interface DcActivity { action?: string; comment?: DcComment; commentAnchor?: DcAnchor | null }
 interface DcCodeHit { repository?: DcRepoRef; file?: string | { path?: string }; hitContexts?: ({ line?: number; text?: string } | null)[][] }
 interface DcCommit { id: string; message?: string; author?: DcUser; authorTimestamp?: number }
+interface DcBranch { displayId?: string; latestCommit?: string }
 interface DcSegment { type?: string; lines?: { line: string }[] }
 interface DcHunk { sourceLine: number; sourceSpan: number; destinationLine: number; destinationSpan: number; segments?: DcSegment[] }
 interface DcFileDiff { source?: { toString?: string }; destination?: { toString?: string }; binary?: boolean; hunks?: DcHunk[] }
@@ -927,6 +983,9 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
   };
   const r = (repo: string) => { const [key, slug] = native(repo).split("/"); return `projects/${enc(key)}/repos/${enc(slug)}`; };
   const nativeOf = (repository: DcRepoRef | undefined) => `${repository?.project?.key || ""}/${repository?.slug || ""}`;
+  const web = (repo: string) => { const [key, slug] = native(repo).split("/"); return `${f.url}/projects/${key}/repos/${slug}`; };
+  // The source branch lives in the target repository: not a fork.
+  const ownBranch = (p: DcPull) => !!p.fromRef?.repository?.slug && nativeOf(p.fromRef.repository) === nativeOf(p.toRef?.repository);
   const login = (u: DcUser | undefined) => u?.slug || u?.name || "";
   const toComment = (c: DcComment, n: number) => comment({ id: c.id, body: c.text, created_at: iso(c.createdDate), prNumber: n, userId: c.author?.id, login: login(c.author) });
   const normalize = (p: DcPull, repo: string, files?: PrFile[], commits?: PrCommit[]) => {
@@ -1114,6 +1173,47 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
     async removeHook(repo, url) {
       const hooks = await list<DcHook>(`${r(repo)}/webhooks`, 200).catch((): DcHook[] => []);
       for (const h of hooks) if (h?.url === url && Number.isSafeInteger(Number(h.id))) await api(`${r(repo)}/webhooks/${Number(h.id)}`, { method: "DELETE" }).catch(() => {});
+    },
+    // The branch is made at the head commit and never moved. The file-edit API makes one commit per file, each on top of the
+    // last; it refuses (409) an edit that changes nothing, so a re-run commits only the files that differ.
+    stacked: {
+      async fork(repo, n) {
+        const p = await api<DcPull>(`${r(repo)}/pull-requests/${n}`);
+        return !ownBranch(p);
+      },
+      async findFixPr(repo, base, prefix) {
+        const p = (await list<DcPull>(`${r(repo)}/pull-requests?state=OPEN&at=${enc(`refs/heads/${base}`)}`)).find((x) => x.toRef?.displayId === base && String(x.fromRef?.displayId || "").startsWith(prefix) && FIX_BRANCH_RE.test(String(x.fromRef?.displayId)) && ownBranch(x));
+        return p ? { number: p.id, url: `${web(repo)}/pull-requests/${p.id}`, branch: String(p.fromRef?.displayId) } : null;
+      },
+      async commit(repo, c) {
+        if (!isSha(c.headSha) || !FIX_BRANCH_RE.test(c.branch)) throw new Error("Invalid head commit or branch");
+        if (c.files.some((x) => !safeFile(x.path))) throw new Error("Invalid file path");
+        const at = (await list<DcBranch>(`${r(repo)}/branches?filterText=${enc(c.branch)}`)).find((x) => x.displayId === c.branch)
+          || await api<DcBranch | null>(`${r(repo)}/branches`, { method: "POST", body: { name: c.branch, startPoint: c.headSha } });
+        let tip = String(at?.latestCommit || "");
+        for (const x of c.files) {
+          if (!isSha(tip)) throw new Error(`Could not read ${c.branch}`);
+          const now = await orNull(api<string>(`${r(repo)}/raw/${encPath(x.path)}?at=${tip}`, { as: "text" }));
+          if (now === x.content) continue;
+          const form = new FormData();
+          form.append("content", new Blob([x.content]), x.path.split("/").pop());
+          form.append("message", c.message);
+          form.append("branch", c.branch);
+          if (now !== null) form.append("sourceCommitId", tip); // left out for a file the branch does not have
+          tip = String((await api<DcCommit | null>(`${r(repo)}/browse/${encPath(x.path)}`, { method: "PUT", body: form }))?.id || "");
+        }
+      },
+      async openPr(repo, o) {
+        const [key, slug] = native(repo).split("/");
+        const ref = (name: string) => ({ id: `refs/heads/${name}`, repository: { slug, project: { key } } });
+        const p = await api<DcPull>(`${r(repo)}/pull-requests`, { method: "POST", body: { title: o.title, description: o.body, fromRef: ref(o.branch), toRef: ref(o.base) } });
+        return { number: p.id, url: `${web(repo)}/pull-requests/${p.id}`, branch: o.branch };
+      },
+      // an update needs the current version, and one without reviewers clears them
+      async editPr(repo, n, o) {
+        const p = await api<DcPull>(`${r(repo)}/pull-requests/${n}`);
+        return api(`${r(repo)}/pull-requests/${n}`, { method: "PUT", body: { version: p.version, title: o.title, description: o.body, reviewers: (p.reviewers || []).flatMap((x) => (x?.user?.name ? [{ user: { name: x.user.name } }] : [])) } });
+      },
     },
     hookMeta: (h) => ({ event: String(h["x-event-key"] || ""), delivery: String(h["x-request-id"] || ""), signature: h["x-hub-signature"] }),
     route(event: string, x: DcEvent | null | undefined) {

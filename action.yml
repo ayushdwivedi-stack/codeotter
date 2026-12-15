@@ -1,5 +1,5 @@
 name: CodeOtter AI Code Review
-description: Review and score each pull request with your own model key or a model on the runner. One scorecard comment, updated on every push.
+description: Score each pull request on the runner with your own model key. One comment, updated on every push. No server needed.
 branding:
   icon: git-pull-request
   color: purple

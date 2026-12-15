@@ -104,7 +104,7 @@ test("sandbox head fetch on every provider", async (ctx) => {
       const p = new EventEmitter() as ChildProcess & EventEmitter;
       const stdout = new PassThrough(), stderr = new PassThrough();
       Object.assign(p, { stdout, stderr, kill: () => true });
-      const out = cmd === "docker" && args[0] === "version" ? "29.0.0\n" : args.includes("rev-parse") ? `${SHA}\n` : cmd === "docker" && args[0] === "run" ? "ok 1 - adds\n" : "";
+      const out = cmd === "docker" && args[0] === "version" ? "29.0.0\n" : cmd === "docker" && args[0] === "info" ? "true true true\n" : args.includes("rev-parse") ? `${SHA}\n` : cmd === "docker" && args[0] === "run" ? "ok 1 - adds\n" : "";
       setImmediate(() => { stdout.end(out); stderr.end(); setImmediate(() => p.emit("close", 0)); });
       return p;
     });

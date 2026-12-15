@@ -6,6 +6,7 @@ description: How CodeOtter keeps code on your network, handles model output and 
 - **Zero telemetry, no middleman**: code diffs and metadata never leave your network unless you configure a hosted AI provider. The app sends no telemetry. The release check can be turned off with `CODEOTTER_UPDATE_CHECK=0`. This documentation site uses PostHog to count page views and clicks, with no session recording.
 - **Validated outputs**: model responses are validated, normalised and sanitised before display. Answers posted to a PR have HTML comments removed (so they cannot forge CodeOtter's comment markers) and @mentions defused.
 - **Hardened access**: session security, strict cross-origin protections and masked credential management. OAuth uses PKCE with single-use, expiring server-side state, and password sign-in is disabled. See [Accounts and roles](/docs/accounts-and-roles).
+- **No Docker access by default**: CodeOtter's container gets no Docker socket. [Sandbox runs](/docs/review-context#sandbox-runs-in-docker) need one, and the system daemon's socket is root on the host, so it is a separate Compose file you add yourself.
 
 For fully offline operation, see [Air-gapped operation](/docs/local-gguf-sidecar#air-gapped-operation).
 

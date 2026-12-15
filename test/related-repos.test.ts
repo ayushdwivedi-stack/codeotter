@@ -113,15 +113,16 @@ test("related repositories", async (ctx) => {
     const started = Date.now();
     const c = await rel.relatedImpact(["gitlab~acme/web", "gitlab~acme/ops", "gitlab~acme/svc1", "gitea~acme/web", "acme/web"], ["totalPrice"], "d".repeat(40), { ...budget, perRepoMs: 300, totalMs: 600 });
     const by = Object.fromEntries(c.related.map((r) => [r.repo, r.status]));
-    assert.deepEqual(by, { "gitlab~acme/web": "ok", "gitlab~acme/ops": "failed", "gitlab~acme/svc1": "timeout", "gitea~acme/web": "unsupported", "acme/web": "failed" });
+    assert.deepEqual(by, { "gitlab~acme/web": "ok", "gitlab~acme/ops": "failed", "gitlab~acme/svc1": "timeout", "gitea~acme/web": "failed", "acme/web": "failed" });
     assert.ok(Date.now() - started < 3000, "a hanging repository is cut at its time budget");
     assert.equal(c.relatedCallers.length, 1, "the healthy repository's usage survives the others failing");
+    assert.match(c.related.find((r) => r.repo === "gitea~acme/web")?.error || "", /Set the Gitea server/, "an unconfigured server reports the reason");
     assert.match(c.related.find((r) => r.repo === "acme/web")?.error || "", /gh/, "GitHub without gh reports the reason");
     const again = await rel.relatedImpact(["gitlab~acme/ops"], ["totalPrice"], "d".repeat(40), budget);
     assert.ok(!again.related[0].cached, "failures are not cached");
     const none = await rel.relatedImpact(["gitlab~acme/web"], [], "e".repeat(40), budget);
     assert.equal(none.related[0].status, "skipped");
-    ctx.diagnostic("isolation: failed, timed-out, unsupported and gh-less repositories are reported per repository; the rest still count");
+    ctx.diagnostic("isolation: failed, timed-out, unconfigured and gh-less repositories are reported per repository; the rest still count");
     // </isolation>
 
     // <viewer>

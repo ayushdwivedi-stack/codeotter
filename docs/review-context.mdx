@@ -38,18 +38,33 @@ Secret values are never put in a prompt, a comment or a stored review. A scanner
 
 **Related repositories** (Repository settings → Review) takes up to 7 other onboarded repositories from the same organization and the same git provider. A review searches them for usages of the symbols the pull request exports, or all changed symbols when it exports none.
 
-| Provider | Code search used |
+| Provider | Searched with |
 | --- | --- |
 | GitHub | GitHub code search through `gh` |
 | GitLab | Blob search |
 | Bitbucket Cloud | Workspace code search |
 | Bitbucket Data Center | The search REST API on the configured server (needs Bitbucket's search server) |
 | Azure DevOps | The Code Search extension, at `almsearch.dev.azure.com` with the same token |
-| Forgejo, Gitea | None: the repository shows as *No code search* |
+| Forgejo, Gitea | `git grep` in a cached shallow clone of the default branch |
 
 A Bitbucket Data Center server without search, or an Azure DevOps organization without the Code Search extension, also shows *No code search*.
 
 The search is bounded to 5 symbols, 6 usages per repository and 24 in total, 8 seconds per repository and 20 seconds overall. Results are cached for 30 minutes per related repository and reviewed head commit. A repository that fails or times out is reported without failing the review.
+
+### Clones on Forgejo and Gitea
+
+These servers have no code search API, so CodeOtter keeps a bare clone (depth 1, nothing checked out) of each related repository's default branch under `PR_SCORER_DATA/clones` (`.local/clones` by default).
+
+| Bound | Value |
+| --- | --- |
+| One clone | 200 MB on disk and 120 seconds to fetch. A repository over either limit shows *Failed* and is not fetched again for 6 hours. |
+| All clones | 1 GB, least recently used deleted first |
+| Refresh | Fetched again when older than 5 minutes |
+| Cleanup | Deleted after 24 hours without a search, or when a refresh fails for any reason other than the server being down |
+
+A first clone that takes longer than the review's 8 seconds shows *Timed out* and finishes in the background, so the next review finds it ready.
+
+The clone comes from the configured server only, with the provider's access token (`read:repository`) in git's environment for that fetch. The token is not written to disk, and redirects are refused. CodeOtter needs `git` on its `PATH`; the Docker image has it. For a server behind a private CA, set `GIT_SSL_CAINFO` as for the [sandbox run](#host).
 
 Usages join the language model prompt, the System One state, the blast radius score and the Mermaid diagram, where they appear as outside-repository nodes labelled with their repository. The review page lists them under *Blast radius details*. A developer sees usages only from the repositories assigned to them, and a count for the rest. Posted PR comments carry totals only, with no repository names or code.
 
@@ -60,9 +75,9 @@ Usages join the language model prompt, the System One state, the blast radius sc
   container. Turn it on only for repositories where that is acceptable.
 </Callout>
 
-**Sandbox run** is its own section in Repository settings, for admins and owners. It is off by default, and it is shown disabled when `docker version` gets no answer from a Docker daemon. Fields: **image**, **setup command**, **setup network**, **test command**, **test targets** and a **time limit** of 1 to 30 minutes.
+**Sandbox run** is its own section in Repository settings, for admins and owners. It is off by default, and it is shown disabled, with the reason, when no Docker daemon answers or the daemon cannot enforce the limits below. Fields: **image**, **setup command**, **setup network**, **test command**, **test targets** and a **time limit** of 1 to 30 minutes.
 
-When it is on, a review fetches the pull request head on the host (over HTTPS, with the token only in git's environment, redirects refused, and the fetched commit must be the reviewed one), then runs setup and the tests with:
+When it is on, CodeOtter fetches the pull request head itself (over HTTPS, with the token only in git's environment, redirects refused, and the fetched commit must be the reviewed one), then runs setup and the tests with:
 
 ```text
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
@@ -90,6 +105,70 @@ Bitbucket Cloud and Azure DevOps keep no pull request refs, so a fork's source b
 
 ### Host
 
-- The docker CLI and a daemon on the CodeOtter host. The published Docker image has no docker CLI, so a CodeOtter container cannot start sandbox runs as shipped.
+- Running CodeOtter directly on a host: the docker CLI and a daemon there. Running the Docker image: see [Sandbox runs in Docker](#sandbox-runs-in-docker).
+- The daemon must enforce memory, CPU and process limits. One that cannot (a rootless daemon without cgroup delegation) is refused.
 - A server behind a private CA: set `GIT_SSL_CAINFO` (or `GIT_SSL_CAPATH`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) for the CodeOtter process. git gets these and nothing else from the host environment.
-- `CODEOTTER_SANDBOX_DIR`: where runs check out the head (default: the system temp directory). The Docker daemon reads this path for the bind mount, so a CodeOtter container on the host's Docker socket needs a directory mounted at the same path on both sides.
+- `CODEOTTER_SANDBOX_DIR`: where runs check out the head (default: the system temp directory). The Docker daemon reads this path for the bind mount.
+
+### Sandbox runs in Docker
+
+The image ships the docker CLI but no access to a daemon, so sandbox runs stay unavailable until you give CodeOtter a Docker socket. The test containers then run next to CodeOtter, on the same daemon.
+
+<Callout type="error" title="The system Docker socket is root on the host">
+  Whoever controls CodeOtter's container can use this socket to start a privileged container and take over the host.
+  The default Compose file does not give it to CodeOtter. Add it only on a machine where you accept that, or use a
+  rootless daemon as described below.
+</Callout>
+
+`sandbox.yml` is a Compose override that mounts the socket and a `codeotter_sandbox` volume for the checked-out trees. It needs Docker Engine 26 or later.
+
+<Tabs items={['Installed with install.sh', 'From a clone']}>
+<Tab value="Installed with install.sh">
+
+Re-run the [installer](/docs/docker-quickstart#one-click-deploy) if `/opt/codeotter/sandbox.yml` is missing, then set this in `/opt/codeotter/.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:sandbox.yml
+# With a domain: COMPOSE_FILE=docker-compose.yml:caddy.yml:sandbox.yml
+```
+
+```bash
+cd /opt/codeotter && docker compose up -d
+```
+
+</Tab>
+<Tab value="From a clone">
+
+```bash
+docker compose -f docker-compose.yml -f bin/deploy/sandbox.yml up -d
+```
+
+</Tab>
+</Tabs>
+
+Then turn on **Sandbox run** in the repository's settings. To undo it, remove `sandbox.yml` from the command or `COMPOSE_FILE` and run `docker compose up -d` again.
+
+The socket goes to CodeOtter only. A test container gets neither the socket nor the volume, only its own run's directory on it, and every restriction above applies to it unchanged. Images are pulled by the daemon on first use, within the run's time limit; pull a large or private image on the host first.
+
+#### Safer: a rootless daemon
+
+Run CodeOtter on a [rootless Docker daemon](https://docs.docker.com/engine/security/rootless/) that belongs to a user with nothing else on the machine. Taking over CodeOtter's container then gives that user's access, not root.
+
+1. Set up rootless Docker for that user, with cgroup v2 and the `cpu`, `memory` and `pids` controllers [delegated to it](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources). Without them Docker ignores the limits, and CodeOtter refuses to run.
+2. As that user, put the socket in `.env` (`1001` is the user's id) and start both files:
+
+```bash
+CODEOTTER_DOCKER_SOCK=/run/user/1001/docker.sock
+```
+
+CodeOtter and its test containers share a volume, so they must be on the same daemon. A `DOCKER_HOST` that points at another machine does not work.
+
+#### Socket proxy
+
+CodeOtter also accepts `DOCKER_HOST`, such as `tcp://docker-proxy:2375` for a proxy in front of the same daemon. Set `CODEOTTER_SANDBOX_DIR` and `CODEOTTER_SANDBOX_VOLUME` and mount the volume as `sandbox.yml` does, without the socket. Sandbox runs use `version`, `info`, the `containers` endpoints (create, attach, start, wait, delete) and image pulls.
+
+A proxy that only filters endpoints takes away the rest of the API, but whoever may create containers can still create a privileged one. It narrows the socket; it does not make it safe.
+
+#### Render, Railway and other managed platforms
+
+These platforms give a container no Docker daemon, so sandbox runs are not available there. The **Sandbox run** section says so and stays disabled; reviews work without it.

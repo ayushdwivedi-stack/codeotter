@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, cpSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, cpSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
@@ -25,7 +25,7 @@ type Score = {
   linkedIssues: { number: number }[];
   review: { scores: { quality: number }; findings: { confidence: number }[] };
   commentsPosted: unknown[];
-  outsideDiffImpact: { callers: unknown[] };
+  outsideDiffImpact: { callers: unknown[]; related?: { repo: string; status: string; callers: number; error?: string }[]; relatedCallers?: { repo: string; symbol: string; file: string; line: number }[] };
   incremental: { prevSha: string; newCommits: unknown[] };
   acceptedFixes: string[];
   blast: { score: number };
@@ -365,6 +365,28 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>bin==='gh'?spawn(process.execPat
   assert(dual.engines.llm && dual.engines.s1); assert(dual.gates.some((g) => g.id === "issue_requirements"));
   await json(`${pb}/api/collections/settings/records/${typedSetting.id}`, { method: "PATCH", headers: { authorization: adminAuth.token }, body: { value: { provider: "none" } } });
   log("both review engines run; System One owns scores, blast radius and gates");
+
+  // Related repositories: no code search API, so a cached clone of each one's default branch and git grep. `second` uses
+  // add() on main and on a branch that must not be searched; `third` is deleted on the server and fails alone.
+  const shop = (path: string, content: string, more: Record<string, unknown> = {}) => fj(`repos/reviewer/second/contents/${path}`, { method: "POST", body: { content: Buffer.from(content).toString("base64"), ...more } });
+  await shop("shop/total.js", "import { add } from 'sample';\nexport const total = add(2, 3);\n");
+  await shop("draft.js", "add(9, 9);\n", { new_branch: "draft", branch: "main" });
+  await fj("repos/reviewer/second", { method: "PATCH", body: { private: true } });
+  const relatedIds = ["second", "third"].map((r) => `${provider}~reviewer/${r}`);
+  await api(`/api/settings/repos?org=${scope}`, { repos: { list: [item.id], add: `${forge}/reviewer/second` } });
+  await api(`/api/settings/repos?org=${scope}`, { repos: { list: [item.id, relatedIds[0]], add: `${forge}/reviewer/third` } });
+  await api(`/api/settings/repo?org=${scope}&repo=${encodeURIComponent(item.id)}`, { repo: { related: relatedIds } });
+  await fj("repos/reviewer/third", { method: "DELETE" });
+  const wide = await api<Score>(`/api/score?pr=${encodeURIComponent(prUrl)}&org=${scope}&force=1`);
+  assert.deepEqual(wide.outsideDiffImpact.related?.map((r) => [r.repo, r.status]), [[relatedIds[0], "ok"], [relatedIds[1], "failed"]], JSON.stringify(wide.outsideDiffImpact));
+  const adds = (wide.outsideDiffImpact.relatedCallers || []).filter((c) => c.symbol === "add");
+  assert.deepEqual(adds.map((c) => `${c.repo} ${c.file}:${c.line}`), [`${relatedIds[0]} shop/total.js:2`]);
+  assert(prompts.some((p) => p.includes(`[${relatedIds[0]}] shop/total.js:2 uses 'add'`)), "usages reach the review prompt");
+  const cloneFiles = readdirSync(join(dir, "local", "clones"), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+  assert(cloneFiles.length > 0 && cloneFiles.every((p) => !readFileSync(p).includes(token.sha1)), "no token in the clones");
+  await api(`/api/settings/repo?org=${scope}&repo=${encodeURIComponent(item.id)}`, { repo: { related: [] } });
+  await api(`/api/settings/repos?org=${scope}`, { repos: { list: [item.id] } });
+  log("related repositories: usages from a private Forgejo repository's default branch, a deleted one fails alone, no token on disk");
 
   for (const path of [
     `/api/score?pr=${encodeURIComponent(prUrl)}&org=reviewer`,

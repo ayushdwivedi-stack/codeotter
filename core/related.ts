@@ -4,7 +4,8 @@
 // on another provider. Bounded in symbols, hits, snippet size and time, per repository and in total; results are
 // cached by related repository + reviewed head SHA; a related repository that fails or times out is reported, never
 // fails the review. What a viewer sees of the results is filtered at render time (forViewer).
-import { REPO_RE } from "./config.ts";
+import { searchClone } from "./clones.ts";
+import { FORGES, REPO_RE } from "./config.ts";
 import { forgeId, forgeOf, ghAsync, isForgeRepo } from "./git.ts";
 import type { CodeHit } from "./forges.ts";
 import type { OutsideCaller, OutsideImpact, RelatedRepoResult } from "./diff.ts";
@@ -50,13 +51,20 @@ interface Cached { at: number; callers: OutsideCaller[]; status: "ok" | "unsuppo
 const cache = new Map<string, Cached>();
 const CACHE_MS = 30 * 60e3;
 export const clearRelatedCache = () => cache.clear();
-const SKIP_FILE = /\.(lock|map|min\.js|svg|png|jpe?g|gif|json)$/i;
-const wordRe = (sym: string) => new RegExp(`(^|[^\\w$])${sym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w$]|$)`);
+const SKIP_EXT = ["lock", "map", "min.js", "svg", "png", "jpg", "jpeg", "gif", "json"];
+const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SKIP_FILE = new RegExp(`\\.(${SKIP_EXT.map(literal).join("|")})$`, "i");
+const wordRe = (sym: string) => new RegExp(`(^|[^\\w$])${literal(sym)}([^\\w$]|$)`);
 
-// One symbol in one repository: the provider's code search (GitHub through gh, the others through forges.ts).
-// null: the provider has no code search API.
+// One symbol in one repository: the provider's code search (GitHub through gh, the others through forges.ts), or a cached
+// shallow clone where the server has no code search API (Forgejo and Gitea, core/clones.ts). null: neither is available.
 async function searchRepo(repo: string, sym: string, limit: number): Promise<CodeHit[] | null> {
-  if (isForgeRepo(repo)) return forgeOf(repo).searchCode(repo, sym, limit);
+  if (isForgeRepo(repo)) {
+    const forge = forgeOf(repo);
+    const { url, label } = FORGES[forgeId(repo)];
+    if (forge.cloneSource) return searchClone(forge.cloneSource(repo), { key: `${forge.kind}:${url}`, label }, sym, limit, SKIP_EXT);
+    return forge.searchCode(repo, sym, limit);
+  }
   const raw = await ghAsync("api", "-H", "Accept: application/vnd.github.text-match+json", `search/code?q=${encodeURIComponent(sym)}+repo:${repo}&per_page=${limit}`);
   const data = JSON.parse(raw) as { items?: { path?: unknown; text_matches?: { fragment?: unknown }[] }[] };
   return (Array.isArray(data.items) ? data.items : []).map((it): CodeHit => {
