@@ -188,6 +188,26 @@ export function changeDigest(pr: Pick<PullRequest, "title" | "body" | "files" | 
   return out.slice(0, maxChars);
 }
 
+// Fast triage's scores: System One rates the whole change on two rubrics from the digest, as 0-100. review.ts publishes
+// them; bin/calibrate-triage.ts runs the same function over past pull requests, with its answer cache as `ask`.
+export async function scoreTriage(pr: PullRequest, diff: string, c: S1Config, ask: (state: Record<string, unknown>, questions: S1Questions, c: S1Config) => Promise<S1Answers> = askSystemOne): Promise<{ risk: number; blast: number }> {
+  const state = { pull_request: changeDigest(pr, diff, c.contextChars || 12000) };
+  const questions: S1Questions = {};
+  for (const k of ["correctness_risk", "blast_radius"] as const) questions[`score_${k}`] = { type: "score", instructions: `Rate the pull request's ${k.replace("_", " ")}.`, criteria: S1_SCORES[k] };
+  let a: S1Answers;
+  try {
+    a = await ask(state, questions, c);
+  } catch (err) {
+    throw new Error(`System One model ${c.provider}/${c.model} failed: ${(err as Error).message}`);
+  }
+  const pct = (k: ScoreKey): number => {
+    const v = Number(a?.[`score_${k}`]?.score);
+    if (!Number.isFinite(v)) throw new Error(`System One model ${c.provider}/${c.model} did not answer ${k}`);
+    return Math.max(0, Math.min(100, Math.round((v / 4) * 100)));
+  };
+  return { risk: pct("correctness_risk"), blast: pct("blast_radius") };
+}
+
 export async function scoreWithSystemOne(pr: PullRequest, diff: string, c: S1Config, guide: Guide | null, onPartial: ((p: S1Progress) => void) | null | undefined, gitHistory: GitHistory | null | undefined, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: CustomCheck[] = [], sandbox: SandboxRun | null = null): Promise<{ scores: Record<ScoreKey, number>; gates: Gate[] }> {
   const state = s1State(pr, diff, c, guide, gitHistory, linkedIssues, learnings, incrementalCtx, outsideImpact, accepted, sandbox);
   const { questions, gates: gateDefs } = s1Questions(c, guide, linkedIssues, checks);

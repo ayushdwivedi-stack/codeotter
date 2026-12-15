@@ -10,7 +10,7 @@ import { askModel, askSystemOne, llmConfig, s1Config } from "./models.ts";
 import { getRepoAccepted, getRepoLearnings, guideCache, guideFiles, normalizeLearningList, PROMOTE_AFTER, repoConfigFile, REVIEW_DEFAULTS, reviewConfig, RULE_MIN_FIX_RATE, RULE_MIN_SAMPLES, storedReview } from "./context.ts";
 import { repoRules, ruleAction } from "./learned.ts";
 import type { RuleAction, RuleRow } from "./learned.ts";
-import { triageConfig } from "./review.ts";
+import { TRIAGE_STOP, triageConfig } from "./review.ts";
 import { actionSecret, describeDelivery, forwarderStatus, LOCAL_APP_URL, reposChanged, syncForwarders, webhookUrl } from "./queue.ts";
 import { repoOf } from "./views.ts";
 import { clearTicketCache, jiraBase, LINEAR_API, testJira, testLinear, trackerKeys, trackerSettings } from "./trackers.ts";
@@ -622,7 +622,7 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
             ...s1Fields,
             // Fast triage: System One rates correctness risk and blast radius of each PR and sets the codeotter/triage status.
             { key: "triageAuto", label: "Fast triage", type: "checkbox", text: "Triage new and updated pull requests and set the codeotter/triage status", hideWhen: { field: "provider", in: ["none"] } },
-            { key: "triageStopAt", label: "Fail triage at risk", type: "range", min: 25, max: 100, step: 25, hint: "codeotter/triage fails at or above this correctness risk.", hideWhen: { field: "provider", in: ["none"] } },
+            { key: "triageStopAt", label: "Fail triage at risk", type: "range", min: TRIAGE_STOP.min, max: TRIAGE_STOP.max, step: TRIAGE_STOP.step, hint: "codeotter/triage fails at or above this correctness risk.", hideWhen: { field: "provider", in: ["none"] } },
           ], values: { provider: s1.provider, model: s1.model, apiKey: "", baseUrl: s1.baseUrl, contextChars: s1.local ? "" : s1.contextChars ?? "", status: s1.local ? localStatus(s1.local).text : "", triageAuto: triage.auto, triageStopAt: triage.stopAt } },
         },
       ];
@@ -646,7 +646,7 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       }
       if (body.triage) {
         const v = rec(body.triage);
-        await store.setSetting("triage", { auto: !!v.auto, stopAt: Math.min(100, Math.max(25, Math.round((Number(v.stopAt) || 75) / 25) * 25)) });
+        await store.setSetting("triage", { auto: !!v.auto, stopAt: Math.min(TRIAGE_STOP.max, Math.max(TRIAGE_STOP.min, Math.round((Number(v.stopAt) || TRIAGE_STOP.default) / TRIAGE_STOP.step) * TRIAGE_STOP.step)) });
       }
       if (body.llm) {
         const v = rec(body.llm);

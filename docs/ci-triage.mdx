@@ -65,3 +65,52 @@ You can also require `codeotter/triage` in branch protection so a red triage blo
 ## Accuracy
 
 Triage reads a digest of the whole change sized to the model's context (every changed file with its line counts, tests and areas, then the largest hunks). Small-context models (Laya: 1,024 tokens, Kev 0.8B: 2,048) see only part of a large pull request, so treat the score as a signal for where to look, not a verdict on the code.
+
+
+## How the default was chosen
+
+**Fail triage at risk** defaults to 75. That value was picked by hand. It has been measured once, with the two small local models below, and the measurement did not support any threshold, so the default has not been recalibrated. It has not been measured with a hosted System One model.
+
+### Method
+
+1. `bin/triage-set.ts` builds a set from public GitHub history. `reverted` is a merged pull request that a later merged `Revert "..."` pull request or commit names, within 30 days. `clean` is one merged in the same week, at least 30 days ago, that nothing in the repository has mentioned since. Bot pull requests are left out. `incident` is only ever set by hand.
+2. A person reads the labels. In the committed set, [`bin/triage-set.jsonl`](https://github.com/dharmeshgurnani/codeotter/blob/main/bin/triage-set.jsonl), 13 reverts whose stated reason was not a fault in the change (merged too early, plans changed, documentation) were dropped together with the clean pull request matched to each, before anything was scored.
+3. `bin/calibrate-triage.ts` scores every pull request with the same code that sets `codeotter/triage`, and counts what each threshold would have stopped.
+4. The rule, fixed before scoring: the highest recall among thresholds with at least 60% precision, where the lower end of the 95% confidence interval is also above the share of reverted pull requests in the set (what stopping at random would give). If none passes, the default stays.
+
+### Results, 15 December 2026
+
+79 pull requests from next.js, React, Grafana, TypeScript, Home Assistant and Vite: 40 reverted, 39 clean. Stopping at random gives 51% precision.
+
+| Model | Stop at risk | Precision | Recall | Clean PRs stopped |
+| --- | ---: | ---: | ---: | ---: |
+| Laya typed-decisions | 25 | 51% | 100% | 100% |
+| | 50 | 50% | 85% | 87% |
+| | 75 | nothing stopped | 0% | 0% |
+| | 100 | nothing stopped | 0% | 0% |
+| Kev 0.8B | 25 | 51% | 100% | 100% |
+| | 50 | 57% | 10% | 8% |
+| | 75 | nothing stopped | 0% | 0% |
+| | 100 | nothing stopped | 0% | 0% |
+
+Neither model separated the two groups: ROC AUC was 0.48 for Laya and 0.55 for Kev, where 0.50 is chance. Laya rated every pull request between 46 and 71 and Kev between 29 and 58, so at the default of 75 neither would have stopped any of them. With these two models, do not block merges on `codeotter/triage`.
+
+Half of this set was reverted, far more than in a normal repository, so precision on your pull requests will be lower than in a table like this. Recall and the share of clean pull requests stopped do not depend on that mix.
+
+### Run it yourself
+
+From a clone of the repository, with the GitHub CLI signed in. The run uses a throwaway `CODEOTTER_HOME`, reads the model only from the environment and posts nothing.
+
+```bash
+# hosted: pin a model version, so the numbers stay tied to it
+TRIAGE_S1_PROVIDER=jev TRIAGE_S1_MODEL=jev-1.13.0 TYPESAFE_API_KEY=... \
+  node bin/calibrate-triage.ts bin/triage-set.jsonl
+
+# local: downloads the model for this run
+TRIAGE_S1_PROVIDER=laya node bin/calibrate-triage.ts bin/triage-set.jsonl --download
+
+# a set from your own public repositories
+node bin/triage-set.ts owner/name --reverted 20 --out my-set.jsonl
+```
+
+The output is a Markdown table. Model answers are kept in `<set>.cache`, so a second run with another `--rule` or `--min-precision` asks the model nothing. `--help` lists every option. If a local model runs out of GPU memory, set `TRIAGE_S1_MAX_QUESTIONS=1`.

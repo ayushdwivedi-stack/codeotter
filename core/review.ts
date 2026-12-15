@@ -5,12 +5,12 @@ import { store } from "./store.ts";
 import { createPrComment, forgeOf, ghAsApp, ghAsync, isForgeRepo, parsePrUrl, prFetchSource, prUrlFor, readPr, repos, validPrUrl } from "./git.ts";
 import { CHECKS_CONTEXT, checksFailed, checksFinished, checksStarted, keptOverrides, postCommitStatus, SHA_RE } from "./merge-checks.ts";
 import type { CheckOverride, StatusState } from "./merge-checks.ts";
-import { askSystemOne, llmConfig, metered, newUsage, s1Config } from "./models.ts";
+import { llmConfig, metered, newUsage, s1Config } from "./models.ts";
 import { estimateCost, recordEvent, reviewEvent } from "./analytics.ts";
 import { acceptedSuggestions, blastRadius, dynamicContextFiles, extendDiffContext, extractChangedSymbols, parseDiff, sliceOutsideDiffImpact } from "./diff.ts";
 import { relatedImpact, usableRelated } from "./related.ts";
 import { addRepoAccepted, extractHeadSha, fetchGitHistory, fetchLinkedIssues, getRepoAccepted, getRepoLearnings, effectiveRules, headFileTexts, headRulesRef, prGuide, postable, REVIEW_DEFAULTS, reviewConfig, shaMatch } from "./context.ts";
-import { changeDigest, confirmFixedFindings, deriveSuggestionFromDetail, judge, S1_SCORES, scoreWithSystemOne, verifyFindingsWithSystemOne } from "./engines.ts";
+import { confirmFixedFindings, deriveSuggestionFromDetail, judge, S1_SCORES, scoreTriage, scoreWithSystemOne, verifyFindingsWithSystemOne } from "./engines.ts";
 import { formatReviewComment, formatScoresComment } from "./comments.ts";
 import { findingPrompt, hunkAt, promptDetails } from "./fix.ts";
 import { repoOf } from "./views.ts";
@@ -23,7 +23,6 @@ import { audit, AUTO, currentActor, orgOfRepo } from "./audit.ts";
 import type { BlastRadius, DiffContextStats, OutsideImpact } from "./diff.ts";
 import type { GitHistory, LinkedIssue, PullRequest, RulesFromHead } from "./context.ts";
 import type { Finding, Gate, IncrementalCommit, IncrementalContext, Judgement, ScoreKey, Scores, Verdict, WalkthroughItem } from "./engines.ts";
-import type { S1Answers, S1Question } from "./models.ts";
 import type { TriageResult as StoredTriage } from "./store.ts";
 
 // A review as score() produces it and the store keeps it per PR URL; while it runs, the same shape with `pending`.
@@ -79,7 +78,9 @@ export interface InlineResult { posted: number; mode: "none" | "inline_review" |
 // published at once as a commit status (codeotter/triage) and an updatable PR comment, so a pipeline can stop or continue
 // within minutes. The deep review (language model / CodeReviewer) stays on demand. Fails loudly: status "error".
 const TRIAGE_CONTEXT = "codeotter/triage";
-export const triageConfig = async (): Promise<TriageConfig> => ({ auto: false, stopAt: 75, ...((await store.getSetting("triage")) || {}) });
+// The "Fail triage at risk" setting: its range and its default. bin/calibrate-triage.ts measures the same values.
+export const TRIAGE_STOP = { min: 25, max: 100, step: 25, default: 75 };
+export const triageConfig = async (): Promise<TriageConfig> => ({ auto: false, stopAt: TRIAGE_STOP.default, ...((await store.getSetting("triage")) || {}) });
 const triageRuns = new Map<string, Promise<TriageResult>>();
 const postTriageStatus = (repo: string, sha: string, state: StatusState, description: string, url: string): Promise<unknown> => postCommitStatus(repo, sha, TRIAGE_CONTEXT, state, description, url);
 export function formatTriageComment(t: TriageResult): string {
@@ -115,21 +116,8 @@ export async function triagePr(ref: string, repoHint = ""): Promise<TriageResult
       if (!s1.enabled) throw new Error(s1.provider === "none" ? "No System One model configured: open Admin / Model provider" : `${s1.local?.label || s1.provider} is not ready: open Admin / Local models`);
       await postTriageStatus(repo, sha, "pending", `System One triage running (${s1.provider})`, pr.url);
       const diff = await readPr(urlGuess, spec, true);
-      const state = { pull_request: changeDigest(pr, diff, s1.contextChars || 12000) };
-      const questions = Object.fromEntries((["correctness_risk", "blast_radius"] as const).map((k): [string, S1Question] => [`score_${k}`, { type: "score", instructions: `Rate the pull request's ${k.replace("_", " ")}.`, criteria: S1_SCORES[k] }]));
-      let a: S1Answers;
-      try {
-        a = await askSystemOne(state, questions, s1);
-      } catch (err) {
-        throw new Error(`System One model ${s1.provider}/${s1.model} failed: ${(err as Error).message}`);
-      }
-      const pct = (k: ScoreKey): number => {
-        const v = Number(a?.[`score_${k}`]?.score);
-        if (!Number.isFinite(v)) throw new Error(`System One model ${s1.provider}/${s1.model} did not answer ${k}`);
-        return Math.max(0, Math.min(100, Math.round((v / 4) * 100)));
-      };
-      const risk = pct("correctness_risk");
-      const entry: TriageResult = { ...base, risk, blast: pct("blast_radius"), verdict: risk >= cfg.stopAt ? "attention" : "ok", stopAt: cfg.stopAt, model: `${s1.provider}/${s1.model}`, seconds: Math.round((Date.now() - started) / 1000), at: new Date().toISOString() };
+      const { risk, blast } = await scoreTriage(pr, diff, s1);
+      const entry: TriageResult = { ...base, risk, blast, verdict: risk >= cfg.stopAt ? "attention" : "ok", stopAt: cfg.stopAt, model: `${s1.provider}/${s1.model}`, seconds: Math.round((Date.now() - started) / 1000), at: new Date().toISOString() };
       await postTriageStatus(repo, sha, entry.verdict === "attention" ? "failure" : "success", `Risk ${risk}/100: ${entry.verdict === "attention" ? "needs attention" : "ok to continue"} (${entry.seconds}s)`, pr.url);
       if ((await reviewConfig(repo)).postScores) await syncPrComments({ pr }, repo, { triage: entry });
       return saveTriage(entry);

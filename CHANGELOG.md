@@ -5,6 +5,7 @@
 - **Which GitHub Action to use**: the docs and README now compare the standalone action (model key, no server) with the server action (`codeotter-action`) and say who needs which (#206).
 - **Related repositories on Forgejo and Gitea.** Reviews there now include usages of the changed symbols from related repositories. These servers have no code search API, so CodeOtter searches a cached shallow clone of each repository's default branch, limited to 200 MB per clone and 1 GB in total (#185).
 - **Sandbox runs from the Docker image.** The image now ships the docker CLI, and the opt-in `bin/deploy/sandbox.yml` Compose file gives CodeOtter a Docker socket and a shared volume for the checked-out trees (Docker Engine 26 or later). The system socket is root on the host, so the default Compose file does not add it; a rootless daemon is the safer choice. Without Docker access (Render, Railway) the repository's settings say so. A daemon that cannot enforce the memory, CPU and process limits is now refused, and stopping CodeOtter removes the trees of runs in progress (#180).
+- **Fast triage measured on past pull requests.** `bin/triage-set.ts` builds a labelled set of reverted and clean pull requests from public GitHub history and `bin/calibrate-triage.ts` reports precision and recall at every stop threshold, with the same scoring triage uses. On 79 pull requests neither Laya nor Kev 0.8B told reverted from clean ones, so the default threshold stays 75; method and numbers are in the fast triage docs (#182).
 
 ## 0.12.0 (2026-12-15)
 
