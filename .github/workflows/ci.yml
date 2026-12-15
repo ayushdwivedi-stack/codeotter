@@ -71,6 +71,11 @@ jobs:
         env:
           CODEOTTER_LIVE_DOCKER: "1"
           CODEOTTER_SANDBOX_GITEA_IMAGE: ${{ matrix.server }}
+      - name: Related repositories (live ${{ matrix.server }}, cached clones)
+        run: node --test --test-reporter=spec test/integration/related.test.ts
+        env:
+          CODEOTTER_LIVE_DOCKER: "1"
+          CODEOTTER_RELATED_IMAGE: ${{ matrix.server }}
   plugin-validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

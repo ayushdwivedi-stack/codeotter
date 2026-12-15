@@ -181,6 +181,8 @@ export interface Forge {
   compare(repo: string, from: string, to: string): Promise<string>;
   // Code search in one repository's default branch (related-repository context). null: the server has no code search API.
   searchCode(repo: string, term: string, limit?: number): Promise<CodeHit[] | null>;
+  // Where to clone a repository's default branch from, on a server without a code search API (core/clones.ts searches it).
+  cloneSource?(repo: string): GitFetch;
   issue(repo: string, n: number): Promise<ForgeIssue | null>;
   status(repo: string, sha: string, s: CommitStatus, n?: number): Promise<unknown>;
   comments(repo: string, n: number): Promise<ForgeComment[]>;
@@ -514,7 +516,12 @@ function gitea(id: string, f: AuthedConfig): Forge {
       const rows = await api<GiteaCommit[]>(`${r(repo)}/commits?sha=${enc(branch)}&limit=${n}`);
       return (Array.isArray(rows) ? rows : []).map((c) => ({ sha: String(c.sha || "").slice(0, 7), message: firstLine(c.commit?.message).trim(), author: c.author?.login || c.commit?.author?.name || "" }));
     },
-    searchCode: async () => null, // Forgejo/Gitea expose no code search API
+    searchCode: async () => null, // Forgejo/Gitea expose no code search API: cloneSource instead
+    cloneSource(repo) {
+      if (!f.url) throw new Error(`Set the ${f.label} server under Admin / Git providers`);
+      if (!f.token) throw new Error(`Configure an access token in Admin / Git providers / ${f.label}`);
+      return { url: `${f.url}/${native(repo)}.git`, header: f.auth(), ref: "HEAD" };
+    },
     async compare(repo, from, to) {
       const cmp = await api<{ files?: { filename?: string; patch?: string }[] } | null>(`${r(repo)}/compare/${enc(from)}...${enc(to)}`);
       return (cmp?.files || []).filter((x) => x?.filename && x?.patch).map((x) => `diff --git a/${x.filename} b/${x.filename}\n--- a/${x.filename}\n+++ b/${x.filename}\n${x.patch}`).join("\n\n");

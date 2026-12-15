@@ -38,18 +38,33 @@ Secret values are never put in a prompt, a comment or a stored review. A scanner
 
 **Related repositories** (Repository settings → Review) takes up to 7 other onboarded repositories from the same organization and the same git provider. A review searches them for usages of the symbols the pull request exports, or all changed symbols when it exports none.
 
-| Provider | Code search used |
+| Provider | Searched with |
 | --- | --- |
 | GitHub | GitHub code search through `gh` |
 | GitLab | Blob search |
 | Bitbucket Cloud | Workspace code search |
 | Bitbucket Data Center | The search REST API on the configured server (needs Bitbucket's search server) |
 | Azure DevOps | The Code Search extension, at `almsearch.dev.azure.com` with the same token |
-| Forgejo, Gitea | None: the repository shows as *No code search* |
+| Forgejo, Gitea | `git grep` in a cached shallow clone of the default branch |
 
 A Bitbucket Data Center server without search, or an Azure DevOps organization without the Code Search extension, also shows *No code search*.
 
 The search is bounded to 5 symbols, 6 usages per repository and 24 in total, 8 seconds per repository and 20 seconds overall. Results are cached for 30 minutes per related repository and reviewed head commit. A repository that fails or times out is reported without failing the review.
+
+### Clones on Forgejo and Gitea
+
+These servers have no code search API, so CodeOtter keeps a bare clone (depth 1, nothing checked out) of each related repository's default branch under `PR_SCORER_DATA/clones` (`.local/clones` by default).
+
+| Bound | Value |
+| --- | --- |
+| One clone | 200 MB on disk and 120 seconds to fetch. A repository over either limit shows *Failed* and is not fetched again for 6 hours. |
+| All clones | 1 GB, least recently used deleted first |
+| Refresh | Fetched again when older than 5 minutes |
+| Cleanup | Deleted after 24 hours without a search, or when a refresh fails for any reason other than the server being down |
+
+A first clone that takes longer than the review's 8 seconds shows *Timed out* and finishes in the background, so the next review finds it ready.
+
+The clone comes from the configured server only, with the provider's access token (`read:repository`) in git's environment for that fetch. The token is not written to disk, and redirects are refused. CodeOtter needs `git` on its `PATH`; the Docker image has it. For a server behind a private CA, set `GIT_SSL_CAINFO` as for the [sandbox run](#host).
 
 Usages join the language model prompt, the System One state, the blast radius score and the Mermaid diagram, where they appear as outside-repository nodes labelled with their repository. The review page lists them under *Blast radius details*. A developer sees usages only from the repositories assigned to them, and a count for the rest. Posted PR comments carry totals only, with no repository names or code.
 
