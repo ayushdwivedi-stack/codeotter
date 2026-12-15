@@ -194,7 +194,8 @@ const HELP = `node bin/calibrate-triage.ts <set.jsonl> [options]
   --download               download the local model first if it is missing (into PR_SCORER_DATA, else for this run only)
 
 Environment: TRIAGE_S1_PROVIDER (an S1_PROVIDERS id in core/providers.ts, or a local model id from core/models.json),
-TRIAGE_S1_MODEL, TRIAGE_S1_API_KEY (or the provider's own key variable), TRIAGE_S1_BASE_URL, TRIAGE_S1_CONTEXT_CHARS.`;
+TRIAGE_S1_MODEL, TRIAGE_S1_API_KEY (or the provider's own key variable), TRIAGE_S1_BASE_URL, TRIAGE_S1_CONTEXT_CHARS.
+TRIAGE_S1_MAX_QUESTIONS=1 asks a local model one question per request, for a GPU too small to batch both.`;
 
 async function main(): Promise<void> {
   const { values: o, positionals } = parseArgs({ allowPositionals: true, options: { cache: { type: "string" }, rule: { type: "string" }, "min-precision": { type: "string" }, step: { type: "string" }, download: { type: "boolean" }, help: { type: "boolean" } } });
@@ -221,7 +222,12 @@ async function main(): Promise<void> {
 
     const saved = { provider, model: env.TRIAGE_S1_MODEL, apiKey: env.TRIAGE_S1_API_KEY, baseUrl: env.TRIAGE_S1_BASE_URL, contextChars: Number(env.TRIAGE_S1_CONTEXT_CHARS) || undefined };
     if (!S1_PROVIDERS[provider]) fail(`Unknown TRIAGE_S1_PROVIDER ${provider}: use ${Object.keys(S1_PROVIDERS).join(", ")}`);
-    let c = s1ConfigFrom(saved);
+    const config = (): S1Config => {
+      const x = s1ConfigFrom(saved);
+      const max = Number(env.TRIAGE_S1_MAX_QUESTIONS);
+      return x.local && max >= 1 ? { ...x, local: { ...x.local, maxQuestions: Math.floor(max) } } : x;
+    };
+    let c = config();
     if (c.local) {
       // a CodeOtter running on this machine serves its own model on the same port and would answer in our place
       if (await fetch(`http://127.0.0.1:${sidecars.s1.port}/health`, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)) fail(`Port ${sidecars.s1.port} is in use: stop the running CodeOtter (or its local model) first`);
@@ -231,7 +237,7 @@ async function main(): Promise<void> {
         await downloadModel(c.local);
         const error = downloads.get(c.local.id)?.error;
         if (error) fail(`Download failed: ${error}`);
-        c = s1ConfigFrom(saved);
+        c = config();
       }
     }
     if (!c.enabled) fail(c.local ? `${c.local.label} is not downloaded: add --download, or point PR_SCORER_DATA at a folder that has it` : `No key or URL for ${provider}: set TRIAGE_S1_API_KEY${S1_PROVIDERS[provider].keyEnv ? ` or ${S1_PROVIDERS[provider].keyEnv}` : " and TRIAGE_S1_BASE_URL"}`);

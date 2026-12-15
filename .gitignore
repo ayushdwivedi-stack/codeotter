@@ -21,6 +21,9 @@ codeotter-website/
 # Local working notes, never committed
 plans/
 
+# Triage calibration: cached pull requests and model answers
+*.jsonl.cache/
+
 # Test output
 test-results.xml
 web/test-results/

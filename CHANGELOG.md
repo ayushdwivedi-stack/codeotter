@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fast triage measured on past pull requests.** `bin/triage-set.ts` builds a labelled set of reverted and clean pull requests from public GitHub history and `bin/calibrate-triage.ts` reports precision and recall at every stop threshold, with the same scoring triage uses. On 79 pull requests neither Laya nor Kev 0.8B told reverted from clean ones, so the default threshold stays 75; method and numbers are in the fast triage docs (#182).
+
 ## 0.12.0 (2026-12-15)
 
 ### Contributors
