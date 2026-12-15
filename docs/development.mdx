@@ -1,6 +1,6 @@
 ---
 title: Development & integration tests
-description: Run CodeOtter from source and run the Forgejo and Gitea integration test suites.
+description: Run CodeOtter from source and run the Forgejo, Gitea and Keycloak integration test suites.
 ---
 
 ## Running from source
@@ -29,6 +29,16 @@ It covers each provider on its own and all three together, including real self-h
 docker build -t codeotter:sandbox-test .
 CODEOTTER_SANDBOX_IMAGE=codeotter:sandbox-test pnpm test:sandbox
 ```
+
+### Enterprise SSO
+
+`pnpm test:sso` runs the real server and PocketBase in a temporary home and signs people in through a live Keycloak: discovery, the first owner, invites by verified email, refusals, auto-admit, Require SSO with and without `PR_SCORER_RECOVERY=1`, and the locked issuer. It needs PocketBase as above and Docker, where it starts Keycloak 26.8.2 (`CODEOTTER_KEYCLOAK_IMAGE` names another image). To use a Keycloak that is already running, give it the admin account; the test adds two realms and deletes them afterwards:
+
+```bash
+CODEOTTER_KEYCLOAK_URL=http://localhost:8080 CODEOTTER_KEYCLOAK_ADMIN=admin:admin pnpm test:sso
+```
+
+CI does not run it: run it by hand after changing sign-in.
 
 ## Outbound limits
 

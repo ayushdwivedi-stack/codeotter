@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { JsonForm, applyChange, type Section } from "./json-form";
 
 const section: Section = {
@@ -105,6 +105,24 @@ describe("JsonForm", () => {
     expect(onAction.mock.calls[0].slice(0, 2)).toEqual(["signin", "save"]);
     expect(posted.find((r: { id: string }) => r.id === "gitea")).toMatchObject({ toggle: false, edited: true });
     expect(posted.find((r: { id: string }) => r.id === "github")).toMatchObject({ toggle: true, edited: false });
+  });
+
+  it("edits a toggled-on row from its gear, keeping it on; the gear is disabled while the row is off", () => {
+    const table: Section = { id: "signin", title: "Sign-in", fields: [{ key: "rows", label: "Providers", type: "table", columns: [{ key: "name", label: "Provider" }] }] };
+    const settings = { fields: [{ key: "require", label: "Require SSO", type: "checkbox" as const }], values: { require: false } };
+    const rows = [
+      { id: "sso", label: "SSO", cells: { name: "SSO" }, toggle: true, settings },
+      { id: "gitea", label: "Gitea", cells: { name: "Gitea" }, toggle: false, settings },
+    ];
+    const onAction = vi.fn();
+    render(<JsonForm sections={[table]} values={{ signin: { rows } }} saved={{ signin: { rows } }} busy="" onChange={() => {}} onAction={onAction} />);
+    expect(screen.getByRole("button", { name: "Settings for Gitea" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Settings for SSO" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("switch"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const posted = onAction.mock.calls[0][3].rows;
+    expect(posted.find((r: { id: string }) => r.id === "sso")).toMatchObject({ toggle: true, edited: true, settings: { values: { require: true } } });
+    expect(posted.find((r: { id: string }) => r.id === "gitea")).toMatchObject({ toggle: false, edited: false });
   });
 
   it("draws a multiselect as checkboxes and reports the checked values in option order", () => {

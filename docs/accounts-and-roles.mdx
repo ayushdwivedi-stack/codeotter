@@ -30,7 +30,7 @@ Access is enforced server-side: a developer's board, home, organization switcher
 
 ## Single sign-on
 
-**Settings → System → Auth providers** has an **OpenID Connect (SSO)** row. Save the issuer URL (CodeOtter reads the endpoints and keys from its `/.well-known/openid-configuration`), the client ID and secret, a display name (the label of the sign-in button) and **Allowed email domains**, then turn the row on.
+**Settings → System → Auth providers** has an **OpenID Connect (SSO)** row. Turn it on and save the issuer URL (CodeOtter reads the endpoints and keys from its `/.well-known/openid-configuration`), the client ID and secret, a display name (the label of the sign-in button) and **Allowed email domains**. The row's gear changes them later.
 
 SSO invites match a verified email (both PocketBase's and the identity provider's `email_verified`) in an allowed domain. With no allowed domains, no SSO email matches. Two switches control who gets in:
 
