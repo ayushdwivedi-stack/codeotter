@@ -52,8 +52,9 @@ const cache = new Map<string, Cached>();
 const CACHE_MS = 30 * 60e3;
 export const clearRelatedCache = () => cache.clear();
 const SKIP_EXT = ["lock", "map", "min.js", "svg", "png", "jpg", "jpeg", "gif", "json"];
-const SKIP_FILE = new RegExp(`\\.(${SKIP_EXT.join("|").replace(/\./g, "\\.")})$`, "i");
-const wordRe = (sym: string) => new RegExp(`(^|[^\\w$])${sym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w$]|$)`);
+const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SKIP_FILE = new RegExp(`\\.(${SKIP_EXT.map(literal).join("|")})$`, "i");
+const wordRe = (sym: string) => new RegExp(`(^|[^\\w$])${literal(sym)}([^\\w$]|$)`);
 
 // One symbol in one repository: the provider's code search (GitHub through gh, the others through forges.ts), or a cached
 // shallow clone where the server has no code search API (Forgejo and Gitea, core/clones.ts). null: neither is available.

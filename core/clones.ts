@@ -138,6 +138,8 @@ async function fetchHead(src: GitFetch, service: CloneService, dir: string): Pro
       { dir, env: gitFetchEnv(src, CLONES_DIR), timeoutMs: deadline - Date.now(), maxBytes: repoBytes });
     if (r.stopped === "time") throw cloneError(`Not cloned within ${Math.round(fetchMs / 1000)} s`, { limit: true });
     if (r.stopped === "size" || await diskUse(dir) > repoBytes) throw cloneError(`Larger than ${Math.round(repoBytes / 1e6)} MB at depth 1`, { limit: true });
+    // git has no prompt to fall back on when the server refuses the header
+    if (/could not read (?:Username|Password)|Authentication failed/i.test(r.out)) throw cloneError(`${service.label} refused the access token for this repository`);
     if (r.code !== 0) throw cloneError(`git fetch: ${r.out.trim().slice(0, 300) || `exit ${r.code}`}`, { down: SERVER_DOWN.test(r.out.replace(/'[^']*'/g, "")) });
   }, undefined, outcome);
   return local(["rev-parse", "--verify", "-q", `${HEAD_REF}^{commit}`]);

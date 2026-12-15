@@ -194,7 +194,7 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     await impact(["gitea~acme/web"]);
     assert.ok(existsSync(dir(gitea, "acme/web")));
     FORGES.gitea.token = "revoked";
-    assert.equal((await impact(["gitea~acme/web"])).related[0].status, "failed");
+    assert.match((await impact(["gitea~acme/web"])).related[0].error || "", /Gitea refused the access token/);
     assert.ok(gitea.refused > 0 && !existsSync(dir(gitea, "acme/web")), "no source left once the token is refused");
     FORGES.gitea.token = "";
     assert.match((await impact(["gitea~acme/web"])).related[0].error || "", /access token/);
