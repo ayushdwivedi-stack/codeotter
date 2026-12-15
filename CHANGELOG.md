@@ -1,17 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-15)
 
-- **`codeotter review --diff` and `--base` name their source.** The progress line and the review title said "working tree" or "unstaged" for a diff read from a file, standard input, or a base ref. They now say where the changes came from (#189).
-- **GitHub Action.** `uses: dharmeshgurnani/CodeOtter@v<version>` reviews each pull request with your own model key and keeps one scorecard comment, updated on every push. `codeotter pr --post-comment` now updates its own comment in place, `pr` takes `--fail-on-gate` and `--min-score`, and the comment ends with a CodeOtter link (`CODEOTTER_HIDE_ATTRIBUTION=1` removes it).
-- **A model server on this machine gets 5 minutes per call instead of 3.** With a `localhost` or `127.0.0.1` base URL, for example Ollama, a long diff on a CPU timed out after 180 s. Now a call can take up to 5 minutes, the most Node's fetch waits for an answer. A hosted API keeps 180 s.
-- **One misplaced finding no longer moves every GitHub inline suggestion into a PR comment.** CodeOtter posts a review's inline suggestions as one GitHub review, and GitHub rejects the whole review when it can't place any one comment, such as a line outside the diff. CodeOtter then posted every finding as a single PR comment. It now retries each suggestion as its own review, one attempt each about a second apart and only after a placement error (a rate limit stops the retries), and only the ones GitHub still rejects go into the PR comment, as the other git servers already did. GitHub's error is logged instead of discarded, so a fallback can be explained.
-- **The roadmap lives on the [GitHub project](https://github.com/users/dharmeshgurnani/projects/4).** `ROADMAP.md` is gone. Planned work, its priority and its status are tickets on the public CodeOtter Roadmap & Backlog board, and the README, CONTRIBUTING, the docs rules and the PR template point there.
-- **Every pull request and commit names its issue.** A required **Issue link** check fails a pull request whose body links no issue (`Closes #N` / `Refs #N`), whose title has no `#N`, or that has a commit without `#N`; Dependabot, `release/*` and the `no-issue` label are exempt. `pnpm install` installs a `commit-msg` hook that appends `(#N)` from a branch named `<type>/<N>-slug`, and `main` takes squash merges only (#191).
-- **Contributing starts from an issue.** CONTRIBUTING opens with the four steps (issue, branch, commits with `#N`, pull request with `Closes #N`) and how to fix a pull request opened without one. The Bug report and Feature request forms take optional screenshots, a new Task form covers docs, refactor and CI work, and all three add the issue to the project board (#194).
-- **A repeated flag takes its last value.** `codeotter ci --min-score 50 --min-score 90` gated on 50, because only the first `--min-score` was read and the later one was never checked, so `--min-score 50 --min-score 500` passed. Every value flag now uses its last occurrence, like git, and `--base` and `-b` follow the same rule in either order (#188).
-- **`codeotter pr` and `codeotter connect` read their argument wherever it appears.** The argument check already accepted one positional argument after flags, but `pr` read only `argv[1]`, so `codeotter pr --model qwen2.5-coder 42` fetched a pull request named `--model`, and `connect` dropped the URL, so `codeotter connect --token <token> <url>` printed the saved connection and exited 0. Both now read the positional argument the check accepted (#187).
+### Contributors
 
+- Patrick Veverka (@veverkap): more reliable GitHub inline review comments (#186).
+- jju1s (@cig13zs): repeated CLI flags now use their last supplied value (#197).
+- Indra Prasetya (@prascli): fixed positional arguments after flags in `pr` and `connect` (#200).
+- Jay (@jay23606): clearer source labels for `review --diff` and `--base` (#201).
+- Manny Armstrong: co-authored the GitHub Action and its self-test (#190).
+
+### Changes
+
+- **GitHub Action.** Use `dharmeshgurnani/CodeOtter@v<version>` to review pull requests with your own model key. It updates one scorecard comment on each push; `codeotter pr --post-comment` also updates its own comment and supports `--fail-on-gate` and `--min-score`. The comment includes a CodeOtter link, disabled with `CODEOTTER_HIDE_ATTRIBUTION=1`.
+- **More reliable outbound calls.** Per-service rate limits and circuit breakers cover GitHub, git providers, model providers and issue trackers. CodeOtter respects rate-limit responses and pauses calls to services that are failing (#199).
+- **More reliable GitHub inline comments.** If GitHub rejects a review because a suggestion cannot be placed, CodeOtter retries suggestions individually and falls back only for those GitHub still rejects (#186).
+- **Clearer diff source labels.** `review --diff` and `--base` identify whether changes came from a file, standard input, a base ref or the working tree in progress output and the review title (#201).
+- **Longer local model timeout.** Calls to model servers on localhost can take up to five minutes; hosted API calls keep the three-minute limit (#190).
+- **More predictable CLI arguments.** Repeated value flags use the last supplied value. `pr` and `connect` now read positional arguments after flags (#197, #200).
+- **Project and contribution workflow.** The roadmap moved to GitHub Projects, and new checks require issue links on pull requests and commits. Contribution instructions, templates and a commit hook support the workflow (#179, #192, #195).
 ## 0.11.6 (2026-12-13)
 
 - **Large pull requests no longer fail with a hosted System One model.** TypeSafe Jev rejected big diffs with `400 max_tokens_exceeded` on every retry, so the whole review failed. The System One dialog under **Settings → System → Model provider** has a **Context size (characters)** field for hosted providers (empty keeps 80,000), and a `max_tokens_exceeded` answer is retried once with the compact change summary local models get before the review fails (#165).
