@@ -29,6 +29,73 @@ The script installs Docker, writes `/opt/codeotter/.env` with a generated Pocket
 - **Render** needs a paid instance type, because only paid instances keep a disk. Render does not follow `:latest`, so redeploy to update.
 - Sign in right after deploying: the first account becomes the owner.
 
+## Deploy templates
+
+Templates for other platforms are in [`bin/deploy/`](https://github.com/dharmeshgurnani/CodeOtter/tree/main/bin/deploy). Download the file and follow the steps.
+
+### AWS (CloudFormation)
+
+[`aws.yaml`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/aws.yaml) creates an Ubuntu 24.04 EC2 instance (`t3.large`, 64 GB encrypted disk) with an Elastic IP in the region's default VPC, and runs `bin/install.sh` on first boot.
+
+<Steps>
+<Step>
+### Create the stack
+In the CloudFormation console choose **Create stack → With new resources → Upload a template file** and pick `aws.yaml`. Or with the AWS CLI:
+
+```bash
+aws cloudformation create-stack --stack-name codeotter --template-body file://aws.yaml \
+  --parameters ParameterKey=Domain,ParameterValue=review.example.com
+```
+</Step>
+<Step>
+### Set the parameters
+All are optional. `Domain` turns on HTTPS; without it CodeOtter is served on `http://<ip>:4747`. `KeyName` (an existing EC2 key pair) opens port 22, limited to `SshCidr`.
+</Step>
+<Step>
+### Point the domain
+Create a DNS A record from the domain to the stack's `PublicIp` output. Caddy retries until the certificate is issued.
+</Step>
+<Step>
+### Open the Url output
+The install finishes a few minutes after the stack does. Its log on the instance is `/var/log/cloud-init-output.log`.
+</Step>
+</Steps>
+
+<Callout type="warn" title="The instance holds your data">
+  Deleting the stack deletes the instance and its disk. Updating the stack can replace the instance with an empty one
+  when Canonical has published a newer Ubuntu image; the old instance is kept. CodeOtter updates itself through
+  Watchtower, so no stack update is needed for a new release.
+</Callout>
+
+### Linode (StackScript)
+
+1. Open [cloud.linode.com/stackscripts/create](https://cloud.linode.com/stackscripts/create), paste [`linode-stackscript.sh`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/linode-stackscript.sh) and select **Ubuntu 24.04 LTS** as the target image.
+2. Deploy a Linode from it (8 GB or more for local models). All fields are optional: without a domain, CodeOtter uses HTTPS on the Linode's own `<ip-with-dashes>.ip.linodeusercontent.com` address.
+
+### Coolify
+
+1. In your project choose **New Resource → Docker Compose Empty** and paste [`coolify.yaml`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/coolify.yaml).
+2. Set `GH_TOKEN` and the model keys under **Environment Variables**, or later in the app. Coolify generates the domain, `APP_URL` and the PocketBase password.
+3. Deploy.
+
+### Dokploy
+
+1. Create a **Compose** service with the **Raw** provider and paste [`docker-compose.yml`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/dokploy/docker-compose.yml) from `bin/deploy/dokploy/`.
+2. Under **Environment**, set `APP_URL` to the address you will use and `PB_ADMIN_PASSWORD` to a random password. `GH_TOKEN` and the model keys are optional.
+3. Under **Domains**, add the domain for service `codeotter`, port `4747`, then deploy.
+
+The Coolify and Dokploy templates pin a release and leave out Watchtower: to update, change the image tag and redeploy. Port `8090` (PocketBase admin) is not published.
+
+### DigitalOcean (Packer)
+
+[`digitalocean.pkr.hcl`](https://github.com/dharmeshgurnani/CodeOtter/blob/main/bin/deploy/digitalocean.pkr.hcl) builds a Droplet snapshot that installs CodeOtter on first boot. For a single Droplet, use the install script above.
+
+```bash
+export DIGITALOCEAN_TOKEN=...
+packer init digitalocean.pkr.hcl
+packer build digitalocean.pkr.hcl
+```
+
 ## The Compose file
 
 `docker-compose.yml` ships in the repository root. Two services share the `pb_data` named volume where PocketBase stores auth and persistent state:

@@ -1,0 +1,13 @@
+{
+  "id": "codeotter",
+  "name": "CodeOtter",
+  "version": "0.12.0",
+  "description": "CodeOtter is a self-hosted AI code review platform for GitHub, GitLab, Bitbucket, Azure DevOps, Forgejo and Gitea pull requests, using your own model keys or local models.",
+  "logo": "codeotter.svg",
+  "links": {
+    "github": "https://github.com/dharmeshgurnani/CodeOtter",
+    "website": "https://codeotter.io/",
+    "docs": "https://docs.codeotter.io/docs"
+  },
+  "tags": ["ai", "code-review", "git", "developer-tools", "self-hosted"]
+}
