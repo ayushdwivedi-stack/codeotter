@@ -74,7 +74,19 @@ CodeOtter's MCP server is also listed on [Glama](https://glama.ai/mcp/servers/dh
 
 ## 🔍 GitHub Action
 
-Review each pull request with your own model key. The action runs `npx codeotter pr <number> --post-comment` on the runner and keeps one scorecard comment on the pull request, updated on every push. Add `.github/workflows/codeotter.yml`:
+There are two actions. A repository needs at most one:
+
+| Your situation | Use |
+|---|---|
+| A model key (or Ollama) and no CodeOtter server | The **standalone action**, `dharmeshgurnani/CodeOtter`, below |
+| A CodeOtter server without a GitHub webhook, reachable from the runner, where reviews should start at once | The **server action**, [`dharmeshgurnani/codeotter-action`](https://github.com/dharmeshgurnani/codeotter-action) |
+| A CodeOtter server with a GitHub App webhook, or where its 2-minute poll is soon enough | Neither: the server already reviews each pull request |
+
+Full comparison: [GitHub Actions](https://docs.codeotter.io/docs/github-action?utm_source=github&utm_medium=readme).
+
+### Standalone action
+
+Review each pull request with your own model key. The action runs `npx codeotter pr <number> --post-comment` on the runner and keeps one scorecard comment on the pull request, updated on every push. Add `.github/workflows/codeotter-review.yml`:
 
 ```yaml
 name: CodeOtter review
@@ -119,8 +131,6 @@ Then add the key as a repository secret named `ANTHROPIC_API_KEY` (Settings → 
 - It needs Node 22.18 or later. When the runner has an older Node, the action installs Node 22.
 
 **What leaves the runner.** The pull request's diff, title and description, and the repository's `AGENTS.md` / `CLAUDE.md`, go to the provider you choose. With an Ollama server on the runner, they stay on the runner. No telemetry. The action's network calls are the npm registry (to install `codeotter`), the GitHub API (to read the pull request and its diff, and to read and write the scorecard comment), your model provider and, only when the runner's Node is older than 22.18, the Node download by `actions/setup-node`.
-
-To review on your own CodeOtter server instead, where the server keeps the key and the model, use [codeotter-action](https://github.com/dharmeshgurnani/codeotter-action).
 
 ---
 
