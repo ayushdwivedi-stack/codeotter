@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-15)
+
+### Contributors
+
+- Patrick Veverka (@veverkap): more reliable GitHub inline review comments (#186).
+- jju1s (@cig13zs): repeated CLI flags now use their last supplied value (#197).
+- Indra Prasetya (@prascli): fixed positional arguments after flags in `pr` and `connect` (#200).
+- Jay (@jay23606): clearer source labels for `review --diff` and `--base` (#201).
+- Manny Armstrong: co-authored the GitHub Action and its self-test (#190).
+
+### Changes
+
+- **GitHub Action.** Run CodeOtter on pull requests with your own model key. The Action updates one scorecard comment on each push; `codeotter pr --post-comment` does the same, with `--fail-on-gate` and `--min-score` support.
+- **More reliable outbound calls.** Per-service rate limits and circuit breakers cover GitHub, git providers, model providers and issue trackers. CodeOtter respects rate-limit responses and pauses calls to services that are failing (#199).
+- **More reliable GitHub inline comments.** If GitHub rejects a review because a suggestion cannot be placed, CodeOtter retries suggestions individually and falls back only for those GitHub still rejects (#186).
+- **Clearer diff source labels.** `review --diff` and `--base` identify where the changes came from in progress output and the review title (#201).
+- **Longer local model timeout.** Calls to model servers on localhost can take up to five minutes; hosted API calls keep the three-minute limit (#190).
+- **More predictable CLI arguments.** Repeated value flags use the last supplied value. `pr` and `connect` now read positional arguments after flags (#197, #200).
+- **Project and contribution workflow.** The roadmap moved to GitHub Projects, and new checks require issue links on pull requests and commits. Contribution instructions, templates and a commit hook support the workflow (#179, #192, #195).
 
 - **`codeotter review --diff` and `--base` name their source.** The progress line and the review title said "working tree" or "unstaged" for a diff read from a file, standard input, or a base ref. They now say where the changes came from (#189).
 - **GitHub Action.** `uses: dharmeshgurnani/CodeOtter@v<version>` reviews each pull request with your own model key and keeps one scorecard comment, updated on every push. `codeotter pr --post-comment` now updates its own comment in place, `pr` takes `--fail-on-gate` and `--min-score`, and the comment ends with a CodeOtter link (`CODEOTTER_HIDE_ATTRIBUTION=1` removes it).

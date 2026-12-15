@@ -1,6 +1,6 @@
 {
   "name": "codeotter",
-  "version": "0.11.6",
+  "version": "0.12.0",
   "description": "AI pull request review: quality and blast-radius scores, outside-caller tracing, merge gates.",
   "author": {
     "name": "CodeOtter",

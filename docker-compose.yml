@@ -1,7 +1,7 @@
 services:
   codeotter:
     container_name: codeotter
-    # :latest follows every release; pin :0.11 (or :0.11.6) to hold back.
+    # :latest follows every release; pin :0.12 (or :0.12.0) to hold back.
     image: ghcr.io/dharmeshgurnani/codeotter:latest
     ports:
       - "4747:4747"   # app
