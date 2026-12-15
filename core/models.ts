@@ -6,6 +6,7 @@ import { refusesTemperature } from "./sampling.ts";
 import { store } from "./store.ts";
 import { guardedFetch } from "./outbound.ts";
 import type { LocalModel } from "./local-models.ts";
+import type { ModelSetting } from "./store.ts";
 
 // System One: typed questions in, typed answers out (POST /v1/systemone with `state` + `questions`).
 // `score` picks one of five `criteria` levels (answer.score 0..4); `noul` is a yes/no probability (answer.noul 0..1).
@@ -39,8 +40,8 @@ export interface LlmConfig {
   signal?: AbortSignal;
 }
 
-export async function s1Config(): Promise<S1Config> {
-  const saved = (await store.getSetting("s1")) || {};
+export const s1Config = async (): Promise<S1Config> => s1ConfigFrom((await store.getSetting("s1")) || {});
+export function s1ConfigFrom(saved: ModelSetting): S1Config {
   const provider = saved.provider || (process.env.TYPESAFE_API_KEY ? "jev" : "none");
   const p = S1_PROVIDERS[provider];
   if (!p) return { provider: "none", model: "", baseUrl: "", apiKey: "", enabled: false };
