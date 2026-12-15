@@ -1,0 +1,27 @@
+# documentation: https://docs.codeotter.io/docs
+# slogan: Self-hosted AI code review for GitHub, GitLab, Bitbucket, Azure DevOps, Forgejo and Gitea.
+# category: devtools
+# tags: code review,pull requests,ai,llm,git,github,gitlab,forgejo,gitea,bitbucket
+# logo: svgs/codeotter.svg
+# port: 4747
+
+services:
+  codeotter:
+    image: ghcr.io/dharmeshgurnani/codeotter:0.12.0
+    environment:
+      - SERVICE_URL_CODEOTTER_4747
+      - APP_URL=${SERVICE_URL_CODEOTTER}
+      - PB_ADMIN_PASSWORD=${SERVICE_PASSWORD_POCKETBASE}
+      - GH_TOKEN=${GH_TOKEN}
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_MODEL=${LLM_MODEL}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    volumes:
+      - pb_data:/app/pb_data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:4747/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

@@ -1,0 +1,114 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: CodeOtter on one Ubuntu 24.04 EC2 instance in the region's default VPC, installed by bin/install.sh.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: CodeOtter }
+        Parameters: [Domain, InstanceType]
+      - Label: { default: SSH (optional) }
+        Parameters: [KeyName, SshCidr]
+
+Parameters:
+  Domain:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$
+    ConstraintDescription: a lowercase host name such as review.example.com, or blank
+    Description: Host name for HTTPS, e.g. review.example.com. Point its A record at the PublicIp output. Blank serves http://<ip>:4747.
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge, m6i.large, m6i.xlarge, m6i.2xlarge]
+    Description: Local models need 8 GB RAM or more (t3.large).
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Name of an existing EC2 key pair. Blank keeps port 22 closed.
+  SshCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    AllowedPattern: ^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$
+    Description: Addresses allowed to reach port 22 when a key pair is set.
+  UbuntuAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+    Description: Canonical's public parameter for the current Ubuntu 24.04 LTS image. Leave as is.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref Domain, ""]]
+  HasKey: !Not [!Equals [!Ref KeyName, ""]]
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: CodeOtter web access, and SSH when a key pair is set
+      SecurityGroupIngress:
+        - !If
+          - HasDomain
+          - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+          - { IpProtocol: tcp, FromPort: 4747, ToPort: 4747, CidrIp: 0.0.0.0/0 }
+        - !If
+          - HasDomain
+          - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+          - !Ref AWS::NoValue
+        - !If
+          - HasDomain
+          - { IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+          - !Ref AWS::NoValue
+        - !If
+          - HasKey
+          - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshCidr }
+          - !Ref AWS::NoValue
+
+  PublicIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+
+  # UbuntuAmi resolves again on every stack update, and a newer image replaces the instance.
+  # Retain keeps the old one, whose disk holds every review, account and setting.
+  Instance:
+    Type: AWS::EC2::Instance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageId: !Ref UbuntuAmi
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKey, !Ref KeyName, !Ref AWS::NoValue]
+      SecurityGroupIds: [!GetAtt SecurityGroup.GroupId]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeSize: 64, VolumeType: gp3, Encrypted: true }
+      # Hop limit 1 keeps containers away from the instance metadata.
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+      # The Elastic IP is attached after boot and cuts open connections, so the install waits for it.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          for _ in $(seq 60); do
+            [ "$(curl -fsS --max-time 5 https://checkip.amazonaws.com || true)" = "${PublicIp}" ] && break
+            sleep 5
+          done
+          curl -fsSL https://raw.githubusercontent.com/dharmeshgurnani/CodeOtter/main/bin/install.sh | CODEOTTER_DOMAIN="${Domain}" bash
+
+  PublicIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt PublicIp.AllocationId
+      InstanceId: !Ref Instance
+
+Outputs:
+  Url:
+    Description: Ready a few minutes after the stack completes. The first account to sign in becomes the owner.
+    Value: !If [HasDomain, !Sub "https://${Domain}", !Sub "http://${PublicIp}:4747"]
+  PublicIp:
+    Description: Point the domain's A record here.
+    Value: !Ref PublicIp
+  Ssh:
+    Condition: HasKey
+    Value: !Sub ssh ubuntu@${PublicIp}
