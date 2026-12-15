@@ -1,6 +1,6 @@
 // /fix stacked: the command, the plan that applies a stored review's suggested changes to the head, the fix branch and
-// pull request (fork and unsupported-forge refusals, skipped patches, idempotent re-runs), and each adapter's API calls.
-// Runs core/fix.ts and core/pr-tools.ts blocks with stubs; the forge adapters run against a stubbed fetch, GitHub's
+// pull request (fork refusals, skipped patches, idempotent re-runs), and each adapter's API calls.
+// Runs core/fix.ts and core/pr-tools.ts blocks with stubs; the forge adapters run against a stubbed fetch (Bitbucket's in fix-stacked-bitbucket.test.ts), GitHub's
 // against a stubbed gh. Nothing leaves the machine.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -77,7 +77,7 @@ test("/fix stacked", async (ctx) => {
   const HEAD = "abc1234def5678abc1234def5678abc1234def56";
   const REVIEWED = "9999999def5678abc1234def5678abc1234def56";
   type Call = [string, ...unknown[]];
-  function load({ repo = "acme/shop", headRepo = "", fork = false, existing = null as FixPr | null, findings = [fTax, fName, { file: "README.md", severity: "low", title: "No suggestion", detail: "" }] as Finding[], headText = reviewedText, reviewSha = HEAD, ops = "github" as "github" | "forge" | "none" } = {}) {
+  function load({ repo = "acme/shop", headRepo = "", fork = false, existing = null as FixPr | null, findings = [fTax, fName, { file: "README.md", severity: "low", title: "No suggestion", detail: "" }] as Finding[], headText = reviewedText, reviewSha = HEAD, ops = "github" as "github" | "forge" } = {}) {
     const calls: Call[] = [];
     const pr = { url: `https://github.com/${repo}/pull/7`, number: 7, title: "fix totals", state: "OPEN", headRefName: "fix-tax", headRefOid: HEAD, headRepo: headRepo || repo };
     const stackedOps: StackedOps = {
@@ -94,9 +94,8 @@ test("/fix stacked", async (ctx) => {
       headFileTexts: async (_pr: unknown, paths: string[], _max: number, _chars: number, ref: string) => { calls.push(["read", ref]); return new Map(paths.filter((p) => p === "src/cart.js").map((p) => [p, ref === HEAD ? headText : reviewedText])); },
       deriveSuggestionFromDetail,
       isForgeRepo: (r: string) => r.includes("~"),
-      forgeOf: () => ({ stacked: ops === "none" ? undefined : stackedOps }),
+      forgeOf: () => ({ stacked: stackedOps }),
       githubStacked: stackedOps,
-      repoLabel: (r: string) => `${r.split("~")[1]} · Bitbucket`,
       createPrComment: async (url: string, _r: string, n: number, body: string) => { calls.push(["comment", url, n, body]); },
       audit: async (_a: unknown, action: string, target: string, detail: unknown) => { calls.push(["audit", action, target, detail]); },
       orgOfRepo: (r: string) => r.split("/")[0],
@@ -164,11 +163,10 @@ test("/fix stacked", async (ctx) => {
     assert.equal(of(t.calls, "commit").length + of(t.calls, "find").length, 0);
     const g = load({ repo: "forgejo~acme/shop", headRepo: "forgejo~someone/shop", ops: "forge" });
     await assert.rejects(g.fixStacked(), /lives in a fork/, "forges without fork(): the PR's headRepo decides");
-    await assert.rejects(load({ repo: "bitbucket~acme/shop", ops: "none" }).fixStacked(), /acme\/shop · Bitbucket: fix pull requests need a git server whose API commits files as JSON/);
     await assert.rejects(load({ findings: [{ ...fTax, suggestion: "" }] }).fixStacked(), /No open findings with a suggested change/);
     await assert.rejects(load({ findings: [{ ...fTax, dismissed: true }] }).fixStacked(), /No open findings with a suggested change/);
   }
-  ctx.diagnostic("fork PRs and forges without commit APIs are refused");
+  ctx.diagnostic("fork PRs and reviews without open suggestions are refused");
 
   // ---------------------------------------------------------------------------------------------------------------
   // The comment command: /fix stacked runs fixStacked; a refusal is commented on the PR.
@@ -212,7 +210,7 @@ test("/fix stacked", async (ctx) => {
   const commit = { branch: "codeotter/fix-7-abc1234", headSha: HEAD, headBranch: "fix-tax", files, message: "fix: m" };
   const brief = () => sent.map((s) => `${s.method} ${s.url}`);
   {
-    const gt = makeForge("forgejo", { kind: "gitea", label: "Forgejo", url: "https://git.example", token: "t" }).stacked!;
+    const gt = makeForge("forgejo", { kind: "gitea", label: "Forgejo", url: "https://git.example", token: "t" }).stacked;
     sent = [];
     reply = (s) => s.url.includes("/pulls?state=open") ? (s.url.endsWith("page=1") ? [
       { number: 3, base: { ref: "fix-tax" }, head: { ref: "codeotter/fix-7-abc1234", repo: { full_name: "someone/shop" } } },
@@ -246,7 +244,7 @@ test("/fix stacked", async (ctx) => {
   }
   ctx.diagnostic("Forgejo/Gitea: branch from the head commit, contents API commit, pulls API");
   {
-    const gl = makeForge("gitlab", { kind: "gitlab", label: "GitLab", url: "https://gl.example", token: "t" }).stacked!;
+    const gl = makeForge("gitlab", { kind: "gitlab", label: "GitLab", url: "https://gl.example", token: "t" }).stacked;
     const P = "https://gl.example/api/v4/projects/grp%2Fshop";
     sent = [];
     reply = (s) => s.url.includes("/merge_requests/7") ? { iid: 7, source_project_id: 2, target_project_id: 1 } : [
@@ -269,7 +267,7 @@ test("/fix stacked", async (ctx) => {
   }
   ctx.diagnostic("GitLab: forked MRs detected, commits API with force from the head commit");
   {
-    const az = makeForge("azure", { kind: "azure", label: "Azure DevOps", url: "https://dev.azure.com", token: "t", fixed: true }).stacked!;
+    const az = makeForge("azure", { kind: "azure", label: "Azure DevOps", url: "https://dev.azure.com", token: "t", fixed: true }).stacked;
     const G = "https://dev.azure.com/org/Proj%20One/_apis/git/repositories/shop";
     sent = [];
     reply = (s) => s.url.includes("/refs?") ? { value: [{ name: "refs/heads/codeotter/fix-7-abc1234x", objectId: "e".repeat(40) }, { name: "refs/heads/codeotter/fix-7-abc1234", objectId: "d".repeat(40) }] }
@@ -288,14 +286,11 @@ test("/fix stacked", async (ctx) => {
   }
   ctx.diagnostic("Azure DevOps: one push parented on the head commit, pullrequests API");
   {
-    for (const [id, kind] of [["bitbucket", "bitbucket"], ["bitbucketdc", "bitbucketdc"]] as const) {
-      assert.equal(makeForge(id, { kind, label: id, url: "https://bb.example", token: "t" }).stacked, undefined, `${id} has no fix PRs`);
-    }
     sent = [];
-    const gt = makeForge("forgejo", { kind: "gitea", label: "Forgejo", url: "https://git.example", token: "t" }).stacked!;
+    const gt = makeForge("forgejo", { kind: "gitea", label: "Forgejo", url: "https://git.example", token: "t" }).stacked;
     await assert.rejects(gt.commit("forgejo~acme/shop", { ...commit, files: [{ path: "../etc/passwd", content: "" }] }), /Invalid file path/);
   }
-  ctx.diagnostic("Bitbucket has no stacked API; unsafe paths are refused");
+  ctx.diagnostic("unsafe paths are refused");
 
   // GitHub: the git data API through gh, as the repository's writer.
   {
