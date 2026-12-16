@@ -30,7 +30,16 @@ Repository settings has a switch per repository for each scanner:
 
 A scanner runs on the head text of the pull request's changed files, in a temporary tree. Only results within 3 lines of an added line are kept (for Trivy, a package named on an added line of a changed manifest). The language model then confirms or rejects each result, and confirmed results become findings tagged with the scanner.
 
-Secret values are never put in a prompt, a comment or a stored review. A scanner that is missing, fails or times out is shown under *Static analysis* on the review page and never fails the review.
+Only the secret values gitleaks reports are masked, and gitleaks is off by default. It runs only when it is on for the repository and a language model other than Microsoft CodeReviewer writes the review. CodeOtter keeps those values in memory and replaces them with `[REDACTED]` in the scanner results, in the review the model returns and in the saved transcript.
+
+Nothing else is masked, including:
+
+- **The diff.** It goes unmasked to the language model and to the decision model, so a secret on an added line reaches both.
+- **Files the review agent reads, searches or lists.** Their contents go to the language model unmasked.
+- **The diff hunk saved with each finding.** The fix prompts on the review page and from `codeotter_get_fix_prompts` quote it, and so does the *Prompt for AI agents* block in posted comments. **Repository settings → Prompt for AI agents** turns that block off.
+- **The error of a failed run.** When the review agent stops without a review, the error can quote up to 200 characters of what the model wrote last.
+
+A scanner that is missing, fails or times out is shown under *Static analysis* on the review page and never fails the review.
 
 **Settings → System → Analyzers** lists whether each scanner is on the `PATH` or downloaded, and downloads a pinned release on click: gitleaks 8.30.1 and Trivy 0.76.2 as archives checked against their SHA-256, and Semgrep 1.186.0 into a Python virtual environment.
 
