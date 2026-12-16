@@ -15,7 +15,7 @@ CodeOtter has two GitHub Actions. They do different jobs, and a repository needs
 
 | | Standalone action | Server action |
 | --- | --- | --- |
-| `uses:` | `dharmeshgurnani/CodeOtter@v0.12.0` | `dharmeshgurnani/codeotter-action@v1` |
+| `uses:` | `dharmeshgurnani/CodeOtter@v0.13.0` | `dharmeshgurnani/codeotter-action@v1` |
 | Where the review runs | On the GitHub runner | On your CodeOtter server |
 | CodeOtter server | Not needed | Required, and reachable from the runner |
 | Repository secret | Your model key, such as `ANTHROPIC_API_KEY` (none with Ollama) | `CODEOTTER_SECRET` |
@@ -58,7 +58,7 @@ The action runs `npx codeotter pr <number> --post-comment` on the runner with yo
        timeout-minutes: 10
        steps:
          - uses: actions/checkout@v7
-         - uses: dharmeshgurnani/CodeOtter@v0.12.0
+         - uses: dharmeshgurnani/CodeOtter@v0.13.0
            with:
              provider: anthropic
              api-key: ${{ secrets.ANTHROPIC_API_KEY }}
