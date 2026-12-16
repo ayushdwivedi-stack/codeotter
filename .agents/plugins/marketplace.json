@@ -9,7 +9,7 @@
     {
       "name": "codeotter",
       "source": "./plugins/codeotter",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "description": "Dual-engine AI code review scores, blast radius analysis, outside-caller tracing, and pre-merge safety gates via MCP and Agent Skills.",
       "keywords": ["code-review", "pull-request", "blast-radius", "merge-gates", "mcp"]
     }

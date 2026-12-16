@@ -3,7 +3,7 @@
   "name": "io.github.dharmeshgurnani/codeotter",
   "title": "CodeOtter",
   "description": "AI pull request review: quality and blast-radius scores, outside-caller tracing, merge gates.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "websiteUrl": "https://codeotter.io/?utm_source=mcp-registry&utm_medium=directory&utm_campaign=channel-pilot",
   "repository": {
     "url": "https://github.com/dharmeshgurnani/CodeOtter",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "codeotter",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

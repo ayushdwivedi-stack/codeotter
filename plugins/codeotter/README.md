@@ -29,7 +29,7 @@ Or connect directly via MCP in `~/.codex/config.toml`:
 ```toml
 [mcp_servers.codeotter]
 command = "npx"
-args = ["-y", "codeotter@0.12.0", "mcp"]
+args = ["-y", "codeotter@0.13.0", "mcp"]
 ```
 
 The three plugin settings are a Claude Code feature. In a client that does not fill them in, the program sees them as not configured and uses the connection saved by `codeotter connect`, or runs in local mode. The `config.toml` snippet above has no plugin settings, so there `codeotter mcp` reads `CODEOTTER_URL`, `CODEOTTER_ORG` and `CODEOTTER_TOKEN` from your shell.
@@ -60,11 +60,11 @@ CODEOTTER_URL=https://codeotter.example.com CODEOTTER_ORG=acme CODEOTTER_TOKEN=.
 
 ## What this plugin runs, sends and stores
 
-This section describes version 0.12.0. CodeOtter keeps its files in `~/.codeotter`, or in the folder `CODEOTTER_HOME` names (below: the CodeOtter folder). The one exception is the connection saved by `codeotter connect`: that file is `~/.codeotter/connection.json`, or the file `CODEOTTER_CONNECTION_FILE` names.
+This section describes version 0.13.0. CodeOtter keeps its files in `~/.codeotter`, or in the folder `CODEOTTER_HOME` names (below: the CodeOtter folder). The one exception is the connection saved by `codeotter connect`: that file is `~/.codeotter/connection.json`, or the file `CODEOTTER_CONNECTION_FILE` names.
 
 ### Runs
 
-- One program: `npx -y codeotter@0.12.0 mcp`, an MCP server that talks to Claude Code over stdio.
+- One program: `npx -y codeotter@0.13.0 mcp`, an MCP server that talks to Claude Code over stdio.
 - `npx` downloads that version of the `codeotter` package, and the npm packages it depends on, from the npm registry. As of 0.11.1 neither the package nor any package it depends on declares an install script. Node 22.18 or newer is required.
 - At start-up the program reads `.env` in the CodeOtter folder, if there is one.
 - In local mode, with a local model you set up in the CodeOtter web app, a review also starts that model's runtime as a second program, which CodeOtter calls at `127.0.0.1` (port 47110 for System One, 47120 for the language model). The System One runtime listens on all network interfaces, not only on `127.0.0.1`: while it runs, other computers that can reach yours can send requests to port 47110. To prevent this, block incoming connections to that port in your firewall. The language model runtimes listen on `127.0.0.1` only. If the runtime is not installed yet, the review first downloads and installs it, as the web app does: from the runtime's GitHub release page, or, for the CodeReviewer model (a Python runtime), with `pip` from PyPI and download.pytorch.org. A review does not download the model file. CodeOtter stops the runtime after 15 idle minutes; if Claude Code ends the MCP server first, the runtime can keep running until you stop it.
