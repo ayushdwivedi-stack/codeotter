@@ -3,17 +3,30 @@
 // health switching a rule off (audited) unless locked, and the Learnings row actions. A temp CODEOTTER_HOME with file
 // storage; fetch answers for a Gitea server, a GitLab server and an OpenAI-compatible model, and refuses anything else.
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 test("learned rules", async (ctx) => {
   const home = mkdtempSync(join(tmpdir(), "codeotter-learned-"));
-  Object.assign(process.env, { CODEOTTER_HOME: home, PATH: dirname(process.execPath), GITEA_URL: "https://git.example", GITEA_TOKEN: "gt-token", CODEOTTER_UPDATE_CHECK: "0" });
+  Object.assign(process.env, { CODEOTTER_HOME: home, PATH: dirname(process.execPath), GITEA_URL: "https://git.example", GITEA_TOKEN: "gt-token", CODEOTTER_UPDATE_CHECK: "0", GH_TOKEN: "gh-test" });
   delete process.env.PB_URL;
   const realFetch = globalThis.fetch;
-  ctx.after(() => { globalThis.fetch = realFetch; rmSync(home, { recursive: true, force: true }); });
+  const { spawn } = childProcess;
+  let ghComments: object[] = [];
+  childProcess.spawn = ((bin: string, args: string[]) => {
+    assert.equal(bin, "gh", "only gh is spawned");
+    assert.ok(args.includes("repos/acme/shop/pulls/8/comments?per_page=100"), args.join(" "));
+    const p = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
+    process.nextTick(() => { p.stdout.emit("data", JSON.stringify([ghComments])); p.emit("close", 0); });
+    return p;
+  }) as unknown as typeof spawn;
+  syncBuiltinESMExports();
+  ctx.after(() => { childProcess.spawn = spawn; syncBuiltinESMExports(); globalThis.fetch = realFetch; rmSync(home, { recursive: true, force: true }); });
 
   type Sent = { method: string; url: string; auth: string; body?: unknown };
   let sent: Sent[] = [];
@@ -123,6 +136,27 @@ test("learned rules", async (ctx) => {
     assert.deepEqual([closed.rules[ruleId(rule)].ignored, closed.rules[ruleId(rule)].fixed], [1, 0]);
   }
   ctx.diagnostic("signal: reactions, replies, dismissed, fixed by a push, ignored at close; similar pushback drafts one suggested rule through the model");
+
+  // <GitHub App: CodeOtter's own comments are a bot's>
+  {
+    const gh = "acme/shop", url = "https://github.com/acme/shop/pull/8";
+    const f = finding("src/cart.ts", "Tax is hard-coded");
+    const bot = { id: 9, login: "codeotter[bot]", type: "Bot" };
+    const at = "2026-11-20T09:00:00Z";
+    const reply = (id: number, body: string, user: object) => ({ id, in_reply_to_id: 100, body, path: f.file, line: 3, created_at: at, user });
+    ghComments = [
+      { ...rootOf(100, f), line: 3, user: bot, reactions: { "+1": 0, "-1": 2 } },
+      reply(101, "The rate is fixed by law.", { id: 7, login: "dev", type: "User" }),
+      reply(102, "<!-- codeotter:reply -->\nFair point.", bot),
+      { id: 200, body: "Another bot's comment", path: f.file, line: 3, created_at: at, user: { id: 10, login: "lint[bot]", type: "Bot" }, reactions: { "-1": 5 } },
+    ];
+    await store.put({ pr: { url, number: 8, title: "t" }, review: { findings: [f], summary: "", verdict: "comment", scores: {} } } as unknown as ReviewRecord);
+    assert.equal(await learned.collectFeedback(gh, url), 1);
+    const [s] = (await learned.loadLearned(gh)).signals;
+    assert.deepEqual([s.up, s.down, s.replies], [0, 2, ["The rate is fixed by law."]]);
+    assert.ok(learned.isNegative(s));
+  }
+  ctx.diagnostic("GitHub App: reactions and replies on comments posted as a bot count; other bots' comments do not");
 
   // <the model fails: nothing is invented>
   {

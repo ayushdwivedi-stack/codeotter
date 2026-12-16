@@ -4,7 +4,8 @@ import { REPO_RE, VERSION } from "./config.ts";
 import { S1_GATES, S1_SCORES, customGates } from "./engines.ts";
 import { store } from "./store.ts";
 import { parsePrUrl, validPrUrl } from "./git.ts";
-import { getRepoLearnings, reviewConfig } from "./context.ts";
+import { reviewConfig } from "./context.ts";
+import { repoRules } from "./learned.ts";
 import { resolvePr, score, withoutTranscript } from "./review.ts";
 import { reviewPrompts } from "./fix.ts";
 import { reviewerParam, reviewNext } from "./review-next.ts";
@@ -237,7 +238,7 @@ const SERVER_TOOLS: McpToolDef[] = [
   },
   {
     name: "codeotter_get_learned_rules",
-    description: "List persistent team review rules (learnings) saved for an onboarded repository.",
+    description: "List the team review rules (learnings) of an onboarded repository: rules are active and applied to reviews; suggested are drafts waiting for an admin to accept them, not applied.",
     inputSchema: {
       type: "object",
       properties: {
@@ -512,8 +513,9 @@ async function callTool(name: string, rawArgs: unknown, ctx: McpContext): Promis
     try {
       checkRepoScope(repo, ctx.org);
       await assertRepo(ctx.viewer, repo);
-      const rules = await getRepoLearnings(repo);
-      return okText({ repo, rules });
+      const { rows } = await repoRules(repo);
+      const texts = (...status: string[]) => rows.filter((r) => status.includes(r.status)).map((r) => r.text);
+      return okText({ repo, rules: texts("active", "locked"), suggested: texts("suggested") });
     } catch (err) {
       return toolError(err instanceof Error ? err.message : String(err));
     }

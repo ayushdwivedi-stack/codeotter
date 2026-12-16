@@ -85,7 +85,7 @@ While no account exists yet, in file-storage mode (no `PB_URL`) and while `PR_SC
 | `codeotter_get_review` | The latest stored review of a pull request: scores, blast radius, gates, findings and walkthrough. `pr` is a URL or a number; add `repo` (`owner/name`) with a number. |
 | `codeotter_review_pr` | Runs the full review of an onboarded pull request, or returns the cached one. `force: true` runs it again. |
 | `codeotter_get_fix_prompts` | The [Fix with AI](/docs/review-features#fix-with-ai) prompt for every open finding of a stored review. |
-| `codeotter_get_learned_rules` | The team's [learned rules](/docs/review-features#learned-rules) for a repository (`repo` is required). |
+| `codeotter_get_learned_rules` | The team's [learned rules](/docs/review-features#learned-rules) for a repository (`repo` is required). `rules` are active; `suggested` are drafts waiting to be accepted, which reviews do not apply. |
 | `codeotter_review_diff` | Reviews a unified diff. |
 | `codeotter_get_gates` | Lists the gates and rubrics. With `repo`, it includes that repository's [custom checks](/docs/repo-rules#custom-pre-merge-checks). |
 

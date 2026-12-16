@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Learned rules read reactions on comments posted by the GitHub App.** CodeOtter skipped inline comments written by a bot, which with the GitHub App are its own, so 👍 / 👎 and the text of replies there never counted. The MCP tool `codeotter_get_learned_rules` now also lists suggested rules, apart from the active ones (#225).
+
 ## 0.13.0 (2026-12-16)
 
 - **Reviews run on the Pi agent.** Every language model, hosted or local, now reviews as an agent built on the open source Pi libraries, replacing CodeOtter's own model calls and its separate CodeReviewer path. Beyond the diff it can read, search and list files at the reviewed commit, with no shell, writes or network. CodeReviewer runs through an adapter; Qwen2.5-Coder 1.5B reviews the diff alone (#221).
