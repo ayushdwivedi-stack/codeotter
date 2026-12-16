@@ -14,6 +14,7 @@ import {
 } from "@/components/animate-ui/components/animate/code";
 import { MarkdownView, MermaidDiagram } from "@/components/markdown";
 import { PrTools } from "@/components/pr-tools";
+import { AgentTranscript, transcriptText, useAgentStream, type AgentEntry } from "@/components/agent-transcript";
 import { updateSeo } from "@/lib/seo";
 import { Pill } from "./App";
 import { Badge, DataTable } from "@/components/data-table";
@@ -28,41 +29,6 @@ const InlineLoader = ({ text }: { text: string }) => (
     <span>{text}</span>
   </span>
 );
-
-const THINKING_STEPS = [
-  "Reading AGENTS.md & CLAUDE.md guidelines…",
-  "Inspecting git commit history & branch progression…",
-  "Bluping through diff hunks & control flow…",
-  "Generating architectural walkthrough…",
-  "Cross-checking security & blast radius hotspots…",
-  "Synthesizing actionable findings…",
-];
-
-function ClaudeThinkingBar({ guide, commitsCount }: { guide?: string | null; commitsCount: number }) {
-  const [step, setStep] = useState(0);
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    const t1 = setInterval(() => setStep((s) => (s + 1) % THINKING_STEPS.length), 2200);
-    const t2 = setInterval(() => setElapsed((s) => s + 1), 1000);
-    return () => {
-      clearInterval(t1);
-      clearInterval(t2);
-    };
-  }, []);
-  return (
-    <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-800 bg-[#161b22] px-4 py-2.5 text-xs text-neutral-300">
-      <div className="flex items-center gap-2.5">
-        <img src="/codeotter-icon.svg" alt="" className="size-5 rounded-[5px] inline-block animate-pulse select-none shrink-0" aria-hidden="true" />
-        <span className="font-mono font-medium text-neutral-100">{THINKING_STEPS[step]}</span>
-      </div>
-      <div className="flex items-center gap-2 text-neutral-400">
-        {guide && <span className="rounded bg-neutral-800/90 border border-neutral-700 px-2 py-0.5 text-neutral-200">📘 {guide}</span>}
-        {commitsCount > 0 && <span className="rounded bg-neutral-800/90 border border-neutral-700 px-2 py-0.5 text-neutral-200">🕓 {commitsCount} commit{commitsCount === 1 ? "" : "s"}</span>}
-        <span className="font-mono tabular-nums text-amber-400">{elapsed}s</span>
-      </div>
-    </div>
-  );
-}
 
 // Small in-report tables (pre-merge checks) use the shared table.
 const Md = ({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) => (
@@ -127,24 +93,6 @@ function sanitizeSummary(s: string) {
     .replace(/^CodeReviewer\s*\([^)]+\)/i, "CodeOtter")
     .replace(/\s*Calibrated scores and merge gates are evaluated by the System One engine\./i, "")
     .trim();
-}
-
-function formatFindingEntry(f: Finding, idx: number) {
-  const parts = (f.detail || "").split("\n\n@@");
-  const explanation = (parts[0] || f.detail || "").trim();
-  const hunk = parts[1] ? `@@${parts[1].trim()}` : "";
-  const title = (f.title || "").trim();
-  const normTitle = title.replace(/…$/, "").trim().toLowerCase();
-  const startsWithTitle = normTitle.length > 0 && explanation.toLowerCase().startsWith(normTitle);
-  const body = startsWithTitle ? explanation : title && explanation && title !== explanation ? `**${title}** — ${explanation}` : explanation || title;
-  const out = [`### ${idx + 1}. [${f.severity.toUpperCase()}] \`${f.file}${f.line ? `:${f.line}` : ""}\`${f.line ? ` (\`L${f.line}\`)` : ""}`, body];
-  if (f.suggestion?.trim()) {
-    out.push("```suggestion", f.suggestion.trim(), "```");
-  }
-  if (hunk) {
-    out.push("```diff", hunk, "```");
-  }
-  return out.join("\n");
 }
 
 const HOTSPOT_RULES: [string, RegExp][] = [
@@ -325,158 +273,26 @@ export function RelatedRepos({ o }: { o: Review["outsideDiffImpact"] }) {
   );
 }
 
-// The terminal's markdown. The blast radius graph has its own card below; `graph` keeps it in the copied text.
-function buildAiReviewMarkdown(r: Review, { graph = false } = {}) {
-  const { pr: p, review: v, guide, gitHistory, pending, headSha, incremental } = r;
-  const prCommits = gitHistory?.prCommits ?? [];
-  const baseCommits = gitHistory?.baseCommits ?? [];
-  const currentSha = (headSha || p.headSha || prCommits.at(-1)?.sha || "").slice(0, 7);
-  const lines: string[] = [];
-
-  lines.push(`# CodeOtter Review Session — PR #${p.number}: ${p.title}`);
-  lines.push("");
-  lines.push(`## [1/4] Pull Request Context & Guidelines`);
-  lines.push(`- **Branch**: \`${p.headRefName}\` -> \`${p.baseRefName}\` by @${p.author.login}${currentSha ? ` (commit \`${currentSha}\`)` : ""}`);
-  lines.push(`- **Scope**: ${p.changedFiles} changed file(s) (+${p.additions} / -${p.deletions})`);
-  if (incremental) {
-    lines.push(
-      `- **Incremental Delta**: \`${incremental.prevSha.slice(0, 7)}\` → \`${incremental.headSha.slice(0, 7)}\` (${incremental.newCommits.length} new commit${incremental.newCommits.length === 1 ? "" : "s"})${incremental.resolvedFindings?.length ? ` · ✅ ${incremental.resolvedFindings.length} prior finding(s) resolved` : ""}`,
-    );
-    if (incremental.newCommits.length > 0) {
-      lines.push(
-        `  - **New Commits**: ${incremental.newCommits.map((cm) => `\`${cm.sha.slice(0, 7)}\` ${cm.message}`).join(" · ")}`,
-      );
-    }
-  }
-  lines.push(`- **Repository Guidelines**: ${guide ? `Loaded \`${guide}\` and enforced against diff hunks` : "Standard CodeOtter engineering rules"}`);
-  if (r.learnings?.length) {
-    lines.push(
-      `- **Team Learnings Enforced (${r.learnings.length})**: ${r.learnings.map((l) => `\`${l}\``).join(" · ")}`,
-    );
-  }
-  if (r.linkedIssues?.length) {
-    lines.push(
-      `- **Linked Issues (${r.linkedIssues.length})**: ${r.linkedIssues
-        .map((i) => `[${i.key || `#${i.number}`} ${i.title}](${i.url})${i.state ? ` (${i.state})` : ""}`)
-        .join(" · ")}`,
-    );
-    for (const iss of r.linkedIssues) {
-      const reqText = (iss.body || "").trim().replace(/\s+/g, " ").slice(0, 280);
-      if (reqText) {
-        lines.push(`  - **${iss.key || `#${iss.number}`} Requirements**: ${reqText}${(iss.body || "").trim().length > 280 ? "…" : ""}`);
-      }
-    }
-  }
-  if (r.commentsPosted?.length) {
-    lines.push(`- **PR Sync**: Posted comment(s) to PR (${r.commentsPosted.join(", ")})`);
-  }
-
-  lines.push("");
-  lines.push(`## [2/4] Git Commit History Inspected (${prCommits.length} PR commit${prCommits.length === 1 ? "" : "s"})`);
-  if (prCommits.length) {
-    for (const cm of prCommits.slice(0, 12)) {
-      lines.push(`- \`${cm.sha}\` ${cm.message}${cm.author ? ` (${cm.author})` : ""}`);
-    }
-  } else {
-    lines.push(`- Inspecting branch diff against \`${p.baseRefName}\``);
-  }
-  if (baseCommits.length) {
-    lines.push(`- **Recent \`${p.baseRefName}\` history**: ${baseCommits.slice(0, 4).map((c) => `\`${c.sha}\` ${c.message}`).join(" · ")}`);
-  }
-
-  if (graph) {
-    lines.push("");
-    lines.push(`## [2.5/4] Architecture & Blast Radius Graph`);
-    lines.push("```mermaid");
-    lines.push(buildBlastMermaid(r));
-    lines.push("```");
-  }
-
-  if (r.outsideDiffImpact?.callers?.length) {
-    lines.push("");
-    lines.push(`### 🌐 Outside-Diff Call Graph Impact (${r.outsideDiffImpact.outsideCallers} caller(s) in ${r.outsideDiffImpact.uniqueFiles} un-modified file(s))`);
-    lines.push("The following un-modified files in the repository depend on symbols altered in this diff (verified for contract & exception safety):");
-    for (const c of r.outsideDiffImpact.callers.slice(0, 5)) {
-      lines.push(`- \`${c.file}:${c.line}\`: calls \`${c.symbol}()\` — \`${c.snippet.slice(0, 100)}\``);
-    }
-  }
-
-  const walkthrough = v.walkthrough?.length
-    ? v.walkthrough
-    : p.files.map((f) => ({ file: f.path, change: `+${f.additions} / -${f.deletions}` }));
-  if (walkthrough.length) {
-    lines.push("");
-    lines.push(`## [3/4] File-by-File Walkthrough (${walkthrough.length} file${walkthrough.length === 1 ? "" : "s"})`);
-    for (const w of walkthrough) {
-      lines.push(`- \`${w.file}\` — ${w.change || "Queued for hunk inspection…"}`);
-    }
-  }
-
-  lines.push("");
-  lines.push(`## [4/4] CodeOtter Review Output & Findings`);
-  const summary = sanitizeSummary(v.summary);
-  if (summary) {
-    lines.push(summary);
-  } else if (pending?.narrative) {
-    lines.push(`_Streaming hunk-by-hunk analysis against ${guide || "repository rules"}…_`);
-  } else {
-    lines.push(`Completed review across ${p.changedFiles} changed file(s).`);
-  }
-
-  if (incremental?.resolvedFindings?.length) {
-    lines.push("");
-    lines.push(`## ✅ Resolved since \`${incremental.prevSha.slice(0, 7)}\` (${incremental.resolvedFindings.length})`);
-    for (const rf of incremental.resolvedFindings) {
-      lines.push(`- ~~**[${rf.severity.toUpperCase()}] \`${rf.file}\`**: ${rf.title}~~`);
-    }
-  }
-
-  const activeFindings = (v.findings || []).filter((f) => !f.dismissed);
-  const dismissedFindings = (v.findings || []).filter((f) => f.dismissed);
-  const actionable = activeFindings.filter((f) => f.severity !== "nit");
-  const nits = activeFindings.filter((f) => f.severity === "nit");
-
-  if (actionable.length) {
-    lines.push("");
-    lines.push(`## Actionable Findings (${actionable.length})`);
-    actionable.forEach((f, i) => {
-      lines.push("");
-      lines.push(formatFindingEntry(f, i));
-    });
-  } else if (!pending?.narrative) {
-    lines.push("");
-    lines.push(`✅ No blocking issues detected across ${p.changedFiles} changed file(s).`);
-  }
-
-  if (nits.length) {
-    lines.push("");
-    lines.push(`## Nitpicks (${nits.length})`);
-    nits.forEach((f, i) => {
-      lines.push("");
-      lines.push(formatFindingEntry(f, i));
-    });
-  }
-
-  if (dismissedFindings.length) {
-    lines.push("");
-    lines.push(`_🧠 ${dismissedFindings.length} finding(s) dismissed and remembered as persistent repository team learning(s)._`);
-  }
-
-  if (v.rawOutput?.trim()) {
-    lines.push("");
-    lines.push(`## Full Review Stream Log`);
-    lines.push("```text");
-    lines.push(v.rawOutput.trim());
-    lines.push("```");
-  }
-
-  return lines.join("\n");
+// A finding in full: the explanation, the code it points at and the suggested replacement.
+function FindingBody({ f }: { f: Finding }) {
+  const [text, ...hunk] = (f.detail || "").split("\n\n@@");
+  return (
+    <>
+      {text.trim() && <MarkdownView content={text.trim()} variant="light" className="text-[13px] text-muted-foreground" />}
+      {hunk.length ? (
+        <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">Code</summary>
+          <pre className="mt-1 max-h-64 overflow-auto rounded border border-border bg-muted p-2">{`@@${hunk.join("\n\n@@")}`}</pre>
+        </details>
+      ) : null}
+      {f.suggestion && <pre className="overflow-x-auto rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-mono text-[11.5px] text-emerald-900">{f.suggestion}</pre>}
+    </>
+  );
 }
 
+const NO_ENTRIES: AgentEntry[] = [];
 export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force, onDone }: { forgeUrls?: Record<string, string>; org?: string; pr: string; repo: string; force: string; onDone: () => void }) {
   const [r, setR] = useState<Review | null>(null);
   const [err, setErr] = useState("");
-  const [animateWrite, setAnimateWrite] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [rerunReq, setRerunReq] = useState<{ id: number; part: "scores" | "llm" | "all" } | null>(null);
   const [dismissingKey, setDismissingKey] = useState<string>("");
@@ -486,6 +302,9 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
   const [fixPr, setFixPr] = useState<{ busy: boolean; url: string }>({ busy: false, url: "" });
   const [postedSuggestionKeys, setPostedSuggestionKeys] = useState<Record<string, boolean>>({});
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const running = !!r?.pending && !err;
+  const streamed = useAgentStream(`/api/review-stream?org=${encodeURIComponent(org)}&pr=${encodeURIComponent(pr)}${repoHint ? `&repo=${encodeURIComponent(repoHint)}` : ""}`, running);
+  const entries = !r?.pending && r?.transcript ? r.transcript : streamed.length ? streamed : (r?.transcript ?? NO_ENTRIES);
   const terminalScrollRef = useRef<HTMLDivElement>(null);
   const userScrolledUpRef = useRef(false);
 
@@ -509,22 +328,15 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
     setShowScrollBottom(isUp);
   };
 
-  const handleMarkdownUpdate = () => {
-    if (!userScrolledUpRef.current && terminalScrollRef.current) {
-      terminalScrollRef.current.scrollTop = terminalScrollRef.current.scrollHeight;
-    }
-  };
-
   useEffect(() => {
     if (!userScrolledUpRef.current && terminalScrollRef.current) {
       terminalScrollRef.current.scrollTop = terminalScrollRef.current.scrollHeight;
     }
-  }, [r, r?.pending?.narrative]);
+  }, [entries]);
 
   useEffect(() => {
     setR(null);
     setErr("");
-    setAnimateWrite(false);
     setDescExpanded(false);
     setRerunReq(null);
     setDismissingKey("");
@@ -557,7 +369,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
         const d = await res.json().catch(() => ({ error: `${res.status}` }));
         if (!res.ok || d.error) throw new Error(d.error || `${res.status}`);
         if (!alive) return;
-        if (d.pending?.narrative) setAnimateWrite(true);
         setR((prev) => {
           if (!prev) return d;
           const hasScores = (s?: Record<string, number>) => !!s && Object.values(s).some((v) => Number(v) > 0);
@@ -609,7 +420,12 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
     });
   }, [r, pr, forgeUrls]);
 
-  if (err) return <pre className="whitespace-pre-wrap rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{err}</pre>;
+  if (err) return (
+    <div className="space-y-5">
+      <pre className="whitespace-pre-wrap rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{err}</pre>
+      {entries.length ? <div className="rounded-[10px] border border-border bg-[#0d1117] p-5"><AgentTranscript entries={entries} running={false} /></div> : null}
+    </div>
+  );
   if (!r) return <ReviewSkeleton note="Loading pull request metadata…" />;
 
   const { pr: p, blast: b, review: v0, pending } = r;
@@ -796,7 +612,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
             onClick={() => {
               userScrolledUpRef.current = false;
               setShowScrollBottom(false);
-              setAnimateWrite(true);
               setRerunReq({ id: Date.now(), part: "all" });
             }}
             title="Re-run incremental delta review against latest PR commits"
@@ -868,6 +683,18 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
         </div>
       </div>
 
+      {(sanitizeSummary(v.summary) || pending?.narrative) && (
+        <div>
+          <H4>Summary</H4>
+          {sanitizeSummary(v.summary) ? <MarkdownView content={sanitizeSummary(v.summary)} variant="light" /> : <InlineLoader text="Reviewing…" />}
+          {r.incremental?.resolvedFindings?.length ? (
+            <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
+              {r.incremental.resolvedFindings.map((f, i) => <li key={i}><Badge tone="ok">Resolved</Badge> <InlineCode>{f.file}</InlineCode> {f.title}</li>)}
+            </ul>
+          ) : null}
+        </div>
+      )}
+
       {/* Actionable Findings & Learnings Interactive Bar */}
       {(v.findings.length > 0 || activeLearnings.length > 0) && (
         <div className="rounded-[10px] border border-border bg-white overflow-hidden">
@@ -925,7 +752,7 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
                 const fixPrompt = r.agentPrompts?.findings?.[idx] || "";
                 const sevTone = f.severity === "high" ? "bad" : f.severity === "medium" ? "warn" : f.severity === "low" ? "info" : "muted";
                 return (
-                  <li key={fKey} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 text-sm">
+                  <li key={fKey} className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 px-4 py-2.5 text-sm">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge tone={sevTone} className="uppercase">{f.severity}</Badge>
@@ -939,17 +766,7 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
                         ) : null}
                         <span className="font-medium text-neutral-900">{f.title}</span>
                       </div>
-                      {f.detail && (
-                        <p className="truncate text-xs text-muted-foreground">
-                          {f.detail.split("\n\n@@")[0]?.replace(/\s+/g, " ").trim()}
-                        </p>
-                      )}
-                      {f.suggestion && (
-                        <div className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-mono text-[11.5px] text-emerald-900">
-                          <span className="select-none pr-1.5 font-bold text-emerald-600">+</span>
-                          <span className="break-all">{f.suggestion.split("\n")[0]}</span>
-                        </div>
-                      )}
+                      <FindingBody f={f} />
                     </div>
                     <div className="shrink-0 flex flex-wrap items-center gap-1.5">
                       <button
@@ -1107,21 +924,20 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
           </div>
         </div>
 
-        {/* Single CodeOtter AI Review Dark Terminal Card (fixed height, inner scrollable rendered markdown) */}
+        {/* The review agent's run, live while it goes on and replayed afterwards */}
         <AnimateCode
-          code={buildAiReviewMarkdown(r, { graph: true })}
+          code={transcriptText(entries)}
           className="relative min-w-0 max-h-[75vh] min-h-[380px] lg:max-h-none lg:h-[540px] flex flex-col overflow-hidden rounded-[10px] border border-border bg-[#0d1117] text-neutral-200 group"
         >
           <CodeHeader
             icon={Sparkles}
-            copyButton={!pending?.narrative}
+            copyButton={!pending?.narrative && !!entries.length}
             action={
               <button
                 type="button"
                 onClick={() => {
                   userScrolledUpRef.current = false;
                   setShowScrollBottom(false);
-                  setAnimateWrite(true);
                   setRerunReq({ id: Date.now(), part: "llm" });
                 }}
                 disabled={!!pending?.narrative}
@@ -1139,16 +955,9 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
           <div
             ref={terminalScrollRef}
             onScroll={handleTerminalScroll}
-            className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 bg-[#0d1117] scroll-smooth"
+            className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 bg-[#0d1117]"
           >
-            <MarkdownView
-              content={buildAiReviewMarkdown(r)}
-              variant="dark"
-              writing={animateWrite && !pending?.narrative}
-              cursor={animateWrite || !!pending?.narrative}
-              duration={2400}
-              onUpdate={handleMarkdownUpdate}
-            />
+            <AgentTranscript entries={entries} running={!!pending?.narrative} />
           </div>
           {showScrollBottom && (
             <button
@@ -1160,9 +969,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
               <ArrowDown className="size-3.5 text-amber-400 animate-bounce" />
               <span>Scroll to bottom</span>
             </button>
-          )}
-          {pending?.narrative && (
-            <ClaudeThinkingBar guide={r.guide} commitsCount={prCommits.length} />
           )}
         </AnimateCode>
       </div>

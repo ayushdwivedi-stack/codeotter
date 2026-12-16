@@ -42,7 +42,7 @@ Model id:  your-model-name
 API key:   sk-...
 ```
 
-Use this for self-hosted Ollama, vLLM, LiteLLM proxies, internal AI gateways, or any service that returns OpenAI-shaped JSON. Microsoft CodeReviewer is a separate, local option: download it under **Settings → System → Local models**. It writes diff-hunk review comments only, so pair it with a decision model for the scores and gates.
+Use this for self-hosted Ollama, vLLM, LiteLLM proxies, internal AI gateways, or any service that returns OpenAI-shaped JSON. Streaming and tool calling are used when the service supports them; without them the model answers in one reply. Microsoft CodeReviewer is a separate, local option: download it under **Settings → System → Local models**. It writes diff-hunk review comments only, so pair it with a decision model for the scores and gates.
 
 ## Pairing a decision model and a language model
 

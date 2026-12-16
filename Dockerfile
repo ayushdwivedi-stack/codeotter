@@ -10,7 +10,7 @@ COPY web .
 COPY package.json /app/package.json
 RUN pnpm build
 
-# Production dependencies are pure JavaScript: the terminal UI's and the backend's HTTP server (Hono).
+# Production dependencies are pure JavaScript: the terminal UI's, the backend's HTTP server (Hono) and the review agent (Pi).
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS terminal-deps
 WORKDIR /app
 RUN npm i -g pnpm@10.20.0

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
@@ -416,72 +416,13 @@ function SuggestionCodeCard({ code, isDark }: { code: string; isDark: boolean })
 export function MarkdownView({
   content,
   variant = "light",
-  writing = false,
-  cursor = false,
-  duration = 2400,
   className,
-  onUpdate,
-  onDone,
 }: {
   content: string;
   variant?: "light" | "dark";
-  writing?: boolean;
-  cursor?: boolean;
-  duration?: number;
   className?: string;
-  onUpdate?: (visibleText: string) => void;
-  onDone?: () => void;
 }) {
-  const [visible, setVisible] = useState(writing ? "" : content);
-  const [done, setDone] = useState(!writing);
-  // Callbacks live in refs so a parent re-render with a new function identity does not restart the typing animation.
-  const onUpdateRef = useRef(onUpdate);
-  const onDoneRef = useRef(onDone);
-  useEffect(() => {
-    onUpdateRef.current = onUpdate;
-    onDoneRef.current = onDone;
-  });
-
-  useEffect(() => {
-    if (!writing) {
-      setVisible(content);
-      setDone(true);
-      onUpdateRef.current?.(content);
-      return;
-    }
-    if (!content) {
-      setVisible("");
-      setDone(true);
-      onUpdateRef.current?.("");
-      return;
-    }
-    setDone(false);
-    const totalLen = content.length;
-    // Calculate realistic agent streaming cadence
-    const targetSteps = Math.min(180, Math.max(30, Math.floor(totalLen / 16)));
-    const stepMs = Math.max(14, Math.floor(duration / targetSteps));
-    const baseChunk = Math.max(6, Math.ceil(totalLen / targetSteps));
-    let idx = 0;
-
-    const timer = setInterval(() => {
-      // Add subtle natural jitter to chunk size for organic streaming feel
-      const jitter = Math.floor(Math.random() * 5) - 2;
-      const stepChunk = Math.max(2, baseChunk + jitter);
-      idx = Math.min(totalLen, idx + stepChunk);
-      const nextText = content.slice(0, idx);
-      setVisible(nextText);
-      onUpdateRef.current?.(nextText);
-      if (idx >= totalLen) {
-        clearInterval(timer);
-        setDone(true);
-        onDoneRef.current?.();
-      }
-    }, stepMs);
-    return () => clearInterval(timer);
-  }, [content, writing, duration]);
-
   const isDark = variant === "dark";
-  const textToRender = writing ? visible : content;
 
   return (
     <div
@@ -640,19 +581,8 @@ export function MarkdownView({
           hr: () => <hr className={cn("my-4", isDark ? "border-neutral-800" : "border-neutral-200")} />,
         }}
       >
-        {textToRender}
+        {content}
       </ReactMarkdown>
-      {cursor && (!done || writing) && (
-        <span
-          className={cn(
-            "ml-1 inline-block h-3.5 w-2 translate-y-0.5 rounded-[1px] animate-pulse select-none align-baseline",
-            isDark
-              ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]"
-              : "bg-neutral-800",
-          )}
-          aria-hidden="true"
-        />
-      )}
     </div>
   );
 }

@@ -27,6 +27,7 @@ export interface LocalModel {
   modelId: string;
   contextTokens: number;
   contextChars: number;
+  readsFiles?: boolean; // false: the review agent gets no read, grep and list (agent.ts)
   maxQuestions?: number;
   license: string;
   notes: string;

@@ -221,6 +221,7 @@ try {
   assert.equal((await call(`/api/score?pr=${encodeURIComponent(secret)}&async=1`, { token: "tdev" })).status, 403);
   assert.equal((await call(`/api/score?pr=2&repo=acme%2Fsecret&async=1&force=1`, { token: "tdev" })).status, 403, "re-review by number");
   assert.equal((await call(`/score?pr=${encodeURIComponent(secret)}`, { token: "tdev" })).status, 403);
+  assert.equal((await call(`/api/review-stream?pr=${encodeURIComponent(secret)}`, { token: "tdev" })).status, 403);
   assert.equal((await call(`/api/triage?pr=${encodeURIComponent(secret)}`, { token: "tdev" })).status, 403);
   assert.equal((await call(`/api/triage?pr=${encodeURIComponent(mine)}`, { token: "tdev" })).status, 200);
   assert.equal((await call("/api/triage", { token: "tdev" })).status, 200);

@@ -64,8 +64,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v6
+        with: { version: 10 }
       - uses: actions/setup-node@v7
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: pnpm }
+      - run: CI=true pnpm install --prod --frozen-lockfile --ignore-scripts
       - name: Build the image (CodeOtter in a container is tested too)
         run: docker build -t codeotter:sandbox-test .
       - name: Sandbox runs on the runner's Docker daemon (live ${{ matrix.server }}, every provider's ref layout)

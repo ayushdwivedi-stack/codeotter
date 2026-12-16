@@ -70,7 +70,7 @@ try {
   assert(!reviewSections(entry).Summary.includes('custom/fixture'));
   assert.throws(() => workspace.export(entry, path), /EEXIST/);
   responseMode = 'invalid';
-  await assert.rejects(workspace.run('review'), /score/);
+  await assert.rejects(workspace.run('review'), /did not submit a review/);
   assert.equal(workspace.history.length, 6, 'failed requests never enter history');
   responseMode = 'slow';
   const controller = new AbortController();

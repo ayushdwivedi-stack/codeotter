@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { REASONING_IDS, reviewAnswer, startStrictOpenAI, strictOpenAI } from "./helpers/openai-strict.ts";
+import { promptOf, REASONING_IDS, reviewAnswer, startStrictOpenAI, strictOpenAI } from "./helpers/openai-strict.ts";
 import type { ChatBody, SeenRequest } from "./helpers/openai-strict.ts";
 
 const messages = [{ role: "user", content: "hi" }];
@@ -99,7 +99,8 @@ test("openai strict stand-in and the CLI against it", async (ctx) => {
       for (const r of mock.requests) {
         if (r.status !== 200) mine.push(`stand-in answered ${r.status}: ${r.error}`);
         const keys = Object.keys(r.body).sort().join();
-        if (keys !== "messages,model") mine.push(`body keys were ${keys}, expected messages,model (${line(r)})`);
+        const want = promptOf(r.body).includes("checking another reviewer") ? "messages,model,stream,stream_options" : "messages,model,stream,stream_options,tools";
+        if (keys !== want) mine.push(`body keys were ${keys}, expected ${want} (${line(r)})`);
         if (model && r.body.model !== model) mine.push(`request model was ${String(r.body.model)}, expected ${model}`);
       }
       if (!model && mock.requests[0] && mock.requests[0].body.model !== "gpt-6.2-sol") mine.push(`default model was ${String(mock.requests[0].body.model)}, expected gpt-6.2-sol`);

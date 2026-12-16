@@ -22,6 +22,7 @@ type Board = { settingsPages: { id: string }[]; open: { url: string }[]; repos: 
 type Score = {
   pr: { url: string; title: string; headRepo?: string; files: unknown[]; commits: unknown[] };
   headSha: string;
+  transcript: { type: string; tools?: string[]; note?: string }[];
   linkedIssues: { number: number }[];
   review: { scores: { quality: number }; findings: { confidence: number }[] };
   commentsPosted: unknown[];
@@ -200,7 +201,7 @@ function fixture(args){
  throw new Error('GitHub fixture: absent');
 }
 const real=cp.execFileSync; cp.execFileSync=(bin,args,...rest)=>{if(bin==='gh')return fixture(args); if(bin==='git')throw new Error('No checkout'); return real(bin,args,...rest);};
-const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>bin==='gh'?spawn(process.execPath,['-e','process.stdout.write(process.argv[1])',fixture(args)],opts):spawn(bin,args,opts);syncBuiltinESMExports();`);
+const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,args,opts); let out; try{out=fixture(args);}catch(e){return spawn(process.execPath,['-e','console.error(process.argv[1]);process.exit(1)',e.message],opts);} return spawn(process.execPath,['-e','process.stdout.write(process.argv[1])',out],opts);};syncBuiltinESMExports();`);
   const backend = child(process.execPath, ["--import", pathToFileURL(preload).href, join(dir, "core", "server.ts")], { cwd: dir, env: {
     ...process.env, PORT: String(ap), APP_URL: app, PB_URL: pb, PB_ADMIN_EMAIL: "admin@example.test", PB_ADMIN_PASSWORD: pbPassword,
     FORGEJO_URL: "", FORGEJO_TOKEN: "", GITEA_URL: "", GITEA_TOKEN: "", REPO: "reviewer/sample", PR_SCORER_RECOVERY: "", PR_SCORER_DATA: join(dir, "local"),
@@ -256,7 +257,10 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>bin==='gh'?spawn(process.execPat
   assert.equal(review.pr.files.length, 3); assert.equal(review.pr.commits.length, 3);
   assert.equal(review.linkedIssues[0].number, issue.number);
   assert.equal(review.review.scores.quality, 60);
-  assert.equal(review.commentsPosted.length, 2);
+  // This server is plain HTTP, so the head is not fetched: the agent reviews the diff and the transcript says why.
+  assert.match(review.transcript[0].note || "", /Repository files unavailable: Refusing a non-HTTPS/); assert.deepEqual(review.transcript[0].tools, ["submit_review"]);
+  assert.equal(review.transcript.at(-1)?.type, "end");
+  assert.deepEqual(review.commentsPosted, ["scores", "review", "inline suggestions (1)"]);
   assert.equal(review.outsideDiffImpact.callers.length, 0);
   assert(prompts.some((p) => p.includes("Require tests for arithmetic") && p.includes("Preserve return types") && p.includes("add(2,3)")));
   const suggestion = await api<{ mode: string }>(`/api/review-suggestions?org=${scope}`, { prUrl, findingIdx: 0 });

@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { anthropicStream } from "./helpers/llm-stream.ts";
 
 type Json = Record<string, unknown>;
 type Section = { id: string; kind: string; items?: { label: string; value: string | number; hint?: string }[]; rows?: unknown[][] };
@@ -29,8 +30,8 @@ test("analytics: metering, cost and the scoped report", async (ctx) => {
     const body = typeof init.body === "string" && init.body ? (JSON.parse(init.body) as Json) : {};
     const filter = url.searchParams.get("filter") || "";
     const auth = new Headers(init.headers).get("authorization") || "";
-    if (url.host === "api.anthropic.test") return ok({ stop_reason: "end_turn", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 30 } });
-    if (url.host === "router.test") return ok({ choices: [{ message: { content: "hi" } }], usage: { prompt_tokens: 50, completion_tokens: 5, cost: 0.0042 } });
+    if (url.host === "api.anthropic.test") return anthropicStream("hi", { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 30 });
+    if (url.host === "router.test") return ok({ choices: [{ message: { content: "hi" } }], usage: { prompt_tokens: 50, completion_tokens: 5, cost: 0.0042, is_byok: false } });
     if (url.origin !== PB) throw new Error(`unexpected fetch ${url}`);
     const p = url.pathname;
     if (p === "/api/health") return ok({});

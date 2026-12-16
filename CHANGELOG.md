@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Reviews run on the Pi agent.** Every language model, hosted or local, now reviews as an agent built on the open source Pi libraries, replacing CodeOtter's own model calls and its separate CodeReviewer path. Beyond the diff it can read, search and list files at the reviewed commit, with no shell, writes or network. CodeReviewer runs through an adapter; Qwen2.5-Coder 1.5B reviews the diff alone (#221).
+- **The review page streams the agent.** Its text, tool calls and results appear as they happen, are saved with the review and stay visible when a review fails. The simulated progress steps and typing effect are gone (#221).
 - **Which GitHub Action to use**: the docs and README now compare the standalone action (model key, no server) with the server action (`codeotter-action`) and say who needs which (#206).
 - **Related repositories on Forgejo and Gitea.** Reviews there now include usages of the changed symbols from related repositories. These servers have no code search API, so CodeOtter searches a cached shallow clone of each repository's default branch, limited to 200 MB per clone and 1 GB in total (#185).
 - **Sandbox runs from the Docker image.** The image now ships the docker CLI, and the opt-in `bin/deploy/sandbox.yml` Compose file gives CodeOtter a Docker socket and a shared volume for the checked-out trees (Docker Engine 26 or later). The system socket is root on the host, so the default Compose file does not add it; a rootless daemon is the safer choice. Without Docker access (Render, Railway) the repository's settings say so. A daemon that cannot enforce the memory, CPU and process limits is now refused, and stopping CodeOtter removes the trees of runs in progress (#180).

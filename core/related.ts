@@ -8,6 +8,8 @@ import { searchClone } from "./clones.ts";
 import { FORGES, REPO_RE } from "./config.ts";
 import { forgeId, forgeOf, ghAsync, isForgeRepo } from "./git.ts";
 import type { CodeHit } from "./forges.ts";
+import { entryFor } from "./agent.ts";
+import type { AgentEntry } from "./agent.ts";
 import type { OutsideCaller, OutsideImpact, RelatedRepoResult } from "./diff.ts";
 
 export const RELATED_MAX = 7;
@@ -144,8 +146,11 @@ export function formatRelated(callers: OutsideCaller[]): string {
 // What one viewer sees of a review's related-repository context. `visible` is the viewer's repositories (null: every
 // repository). Callers in repositories the viewer cannot see are dropped and counted in relatedHidden; their
 // per-repository rows go too. The prompt block never leaves the server.
-export function forViewer<R extends { outsideDiffImpact?: OutsideImpact | null }>(record: R, visible: string[] | null): R {
-  const o = record?.outsideDiffImpact;
+// Whether this viewer may open every related repository whose code went into the review.
+export const seesRelated = (o: OutsideImpact | null | undefined, visible: string[] | null): boolean => !visible || [...(o?.related || []), ...(o?.relatedCallers || [])].every((x) => !!x.repo && visible.includes(x.repo));
+export function forViewer<R extends { outsideDiffImpact?: OutsideImpact | null; transcript?: AgentEntry[] }>(full: R, visible: string[] | null): R {
+  const o = full?.outsideDiffImpact;
+  const record = full?.transcript && !seesRelated(o, visible) ? { ...full, transcript: full.transcript.map((e) => entryFor(e, false)) } : full;
   if (!o || (!o.relatedCallers?.length && !o.related?.length && o.relatedFormatted === undefined)) return record;
   const { relatedFormatted: _prompt, ...rest } = o;
   if (!visible) return { ...record, outsideDiffImpact: rest };

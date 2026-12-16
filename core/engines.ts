@@ -1,6 +1,9 @@
-// The review engines: System One scores and gates, CodeReviewer, the language-model prompt, reflection and judge().
-import { ensureSidecar } from "./local-models.ts";
+// The review engines: System One scores and gates, the language-model prompt, reflection and judge(), which runs the review
+// agent (agent.ts) for every language model.
 import { askModel, askSystemOne } from "./models.ts";
+import { readsFiles, runReviewAgent } from "./agent.ts";
+import type { AgentLog } from "./agent.ts";
+import type { RepoFiles } from "./repo-files.ts";
 import { blastRadius, compressDiff, splitHunks } from "./diff.ts";
 import { extractHeadSha, issueLabel, REVIEW_DEFAULTS, ruleId } from "./context.ts";
 import { diffFiles, pathInstructionBlock } from "./repo-rules.ts";
@@ -9,7 +12,6 @@ import type { AnalyzerId, AnalyzerResult } from "./analyzers.ts";
 import { sandboxPrompt, sandboxState } from "./sandbox.ts";
 import type { SandboxRun } from "./sandbox.ts";
 import type { LlmConfig, S1Answers, S1Config, S1Questions } from "./models.ts";
-import type { LocalModel } from "./local-models.ts";
 import type { OutsideImpact } from "./diff.ts";
 import type { CustomCheck, GitHistory, Guide, LinkedIssue, PullRequest, ReviewSettings } from "./context.ts";
 
@@ -66,7 +68,6 @@ export interface Judgement {
   blastRadius?: number;
   findings: Finding[];
   walkthrough: WalkthroughItem[];
-  rawOutput: string;
   checks?: Gate[]; // custom checks, only when the language model was asked for them (no System One model)
 }
 export interface S1Progress { readyScores: Partial<Record<ScoreKey, number>>; gates: Gate[]; done: boolean; }
@@ -237,76 +238,6 @@ export async function scoreWithSystemOne(pr: PullRequest, diff: string, c: S1Con
   const gates = gateDefs.filter((g) => a[`gate_${g.id}`]).map((g) => toGate(g, Number(a[`gate_${g.id}`].noul) || 0));
   onPartial?.({ readyScores: scores, gates, done: true });
   return { scores, gates };
-}
-async function reviewWithCodeReviewer(_pr: PullRequest, diff: string, c: LlmConfig, guide: Guide | null, gitHistory: GitHistory | null | undefined, onProgress: ((partial: Partial<Judgement>) => void) | null = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null): Promise<Judgement> {
-  const activeDiff = incrementalCtx?.deltaDiff || diff;
-  const hunks = splitHunks(activeDiff);
-  const files = [...new Set(hunks.map((h) => h.file))];
-  const commitNote = incrementalCtx?.newCommits?.length
-    ? ` Incremental delta ${incrementalCtx.prevSha.slice(0, 7)} -> ${incrementalCtx.headSha.slice(0, 7)} (${incrementalCtx.newCommits.length} new commit(s)).`
-    : gitHistory?.prCommits?.length
-      ? ` Analyzed ${gitHistory.prCommits.length} commit(s) (${gitHistory.prCommits.slice(0, 3).map((x) => x.sha).join(", ")})`
-      : "";
-  const guideNote = guide?.file ? ` against ${guide.file} guidelines` : "";
-  const issueNote = linkedIssues?.length ? ` Validated against linked issue(s) ${linkedIssues.map(issueLabel).join(", ")}.` : "";
-  const learningNote = learnings?.length ? ` Enforced ${learnings.length} repository team learning(s).` : "";
-  const port = await ensureSidecar(c.local as LocalModel); // judge() routes here only for the local CodeReviewer
-  const seen = new Set<string>();
-  const findings: Finding[] = [];
-  const rawLog: string[] = [];
-  const batchSize = 4;
-  for (let start = 0; start < hunks.length; start += batchSize) {
-    const batch = hunks.slice(start, start + batchSize);
-    const res = await fetch(`http://127.0.0.1:${port}/v1/review`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ hunks: batch.map((h) => ({ file: h.file, diff: h.diff })) }),
-      signal: AbortSignal.timeout(900000),
-    });
-    if (!res.ok) throw new Error(`Review engine ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    const { comments } = (await res.json()) as { comments?: { index?: number; comment?: unknown }[] };
-    for (let bi = 0; bi < batch.length; bi++) {
-      const h = batch[bi];
-      const cm = (comments || []).find((x) => x.index === bi);
-      const text = String(cm?.comment || "").trim();
-      rawLog.push(`[Hunk ${start + bi + 1}/${hunks.length}] ${h.file} ${h.header}\n${text ? `-> ${text}` : "-> ✓ Clean hunk (no issues flagged)"}`);
-      if (!text || text.length < 12 || seen.has(text.toLowerCase())) continue;
-      seen.add(text.toLowerCase());
-      const first = text.split(/(?<=[.!?])\s/)[0];
-      const titleCandidate = first.length > 90 ? first.slice(0, 87) + "…" : first;
-      const isDismissedByRule = (learnings || []).some((rule) => {
-        const norm = String(rule).toLowerCase();
-        return norm.includes(titleCandidate.toLowerCase().slice(0, 40)) || (h.file && norm.includes(`[${h.file.toLowerCase()}]`) && norm.includes(first.toLowerCase().slice(0, 24)));
-      });
-      if (isDismissedByRule) continue;
-      findings.push(
-        deriveSuggestionFromDetail(
-          {
-            file: h.file,
-            severity: /bug|wrong|incorrect|leak|crash|null|undefined|security|inject|unsafe|race|deadlock|error/i.test(text) ? "medium" : "low",
-            title: titleCandidate,
-            detail: `${text}\n\n${h.header}\n${h.diff.trim()}`,
-          },
-          activeDiff,
-        ),
-      );
-    }
-    const doneHunks = Math.min(hunks.length, start + batch.length);
-    onProgress?.({
-      summary: `CodeOtter inspected ${doneHunks} of ${hunks.length} diff hunks across ${files.length} changed files${guideNote}.${commitNote}${issueNote}${learningNote} Found ${findings.length} actionable observation(s) so far.`,
-      findings: findings.slice(0, 20),
-      walkthrough: files.map((f) => ({ file: f, change: `${hunks.filter((h) => h.file === f).length} hunk(s) reviewed` })),
-      rawOutput: rawLog.join("\n\n"),
-    });
-  }
-  return {
-    summary: `CodeOtter reviewed ${hunks.length} diff hunks across ${files.length} changed files${guideNote}.${commitNote}${issueNote}${learningNote} Found ${findings.length} actionable observation(s).`,
-    verdict: findings.some((f) => f.severity === "medium") ? "comment" : findings.length ? "comment" : "approve",
-    scores: { quality: 0, correctness_risk: 0, test_coverage: 0, readability: 0, pr_hygiene: 0 },
-    findings: findings.slice(0, 20),
-    walkthrough: files.map((f) => ({ file: f, change: `${hunks.filter((h) => h.file === f).length} hunk(s) reviewed` })),
-    rawOutput: rawLog.join("\n\n"),
-  };
 }
 
 // CodeReviewer writes a comment for every hunk, including questions and style remarks. System One reads each comment with
@@ -516,7 +447,9 @@ const PROFILE_PROMPT: Record<ReviewSettings["profile"], string> = {
   balanced: "",
   assertive: "Profile: assertive. Report every real problem, including low-severity issues and nitpicks (style, naming, readability, missing tests, docs); use the full findings budget when the diff warrants it.",
 };
-export function prompt(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSettings = REVIEW_DEFAULTS, guide: Guide | null = null, wantScores = true, gitHistory: GitHistory | null | undefined = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: GateDef[] = [], analyzers: AnalyzerResult[] = [], sandbox: SandboxRun | null = null): string {
+export function prompt(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSettings = REVIEW_DEFAULTS, guide: Guide | null = null, wantScores = true, gitHistory: GitHistory | null | undefined = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: GateDef[] = [], analyzers: AnalyzerResult[] = [], sandbox: SandboxRun | null = null, files = false): string {
+  // a local model keeps room in its context for the files it reads
+  const diffBudget = Math.min(r.diffChars, c.contextChars ? Math.floor(c.contextChars * (files ? 0.7 : 1)) : Infinity);
   const checksBlock = checks.length
     ? `\nRepository pre-merge checks (answer each from the diff and description in "checks": true = yes, false = no):\n${checks.map((g) => `- ${g.id}: ${g.q}`).join("\n")}\n`
     : "";
@@ -536,19 +469,19 @@ export function prompt(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSet
     ? `\nFixes this team accepted from earlier reviews (look for the same kinds of problems):\n${accepted.slice(-10).map((a) => `- ${a}`).join("\n")}\n`
     : "";
   const pathBlock = pathInstructionBlock(r.pathInstructions, diffFiles(diff));
-  return `You are CodeOtter, a strict senior staff code reviewer. Review this pull request using the repository's review guidelines (AGENTS.md / CLAUDE.md), the repository team learnings, the linked issues and acceptance criteria, the git commit history, the outside-diff call graph context, and the code diff. Reply with ONLY a JSON object:
-{"summary":"3-5 sentence architectural walkthrough covering what changed, commit progression, fulfillment of linked issue requirements, adherence to repository guidelines, and outside caller safety","verdict":"approve|comment|request_changes",
+  return `You are CodeOtter, a strict senior staff code reviewer. Review this pull request using the repository's review guidelines (AGENTS.md / CLAUDE.md), the repository team learnings, the linked issues and acceptance criteria, the git commit history, the outside-diff call graph context, and the code diff.${files ? " Use read, grep and list on the reviewed commit to confirm a problem before you report it: callers, types, tests, the rest of a changed file." : ""} Finish by calling submit_review once with the fields below (if you cannot call tools, reply with ONLY that JSON object):
+{"summary":"…","verdict":"approve|comment|request_changes",
 ${wantScores ? ` "scores":{"quality":0-100,"correctness_risk":0-100 (100 = very risky),"test_coverage":0-100,"readability":0-100,"pr_hygiene":0-100 (title, description, scope, commit focus),"blast_radius":0-100 (100 = system-wide or critical-path impact)},\n` : ""} "findings":[{"severity":"blocker|major|minor|nit|high|medium|low","file":"path","line":42,"title":"short","detail":"specific line/behaviour and fix (cite AGENTS.md/CLAUDE.md rule, linked issue #number or ticket key requirement, or commit if relevant)","suggestion":"optional exact replacement code"${learnings?.length ? ',"rule":"optional number of the team learning this finding enforces"' : ""}}],
  "walkthrough":[{"file":"path","change":"concise summary of change in this file"}]${checks.length ? `,\n "checks":{${checks.map((g) => `"${g.id}":true|false`).join(",")}}` : ""}}
-For each finding, include the integer target \`line\` number in the new file and an optional \`suggestion\` containing the exact replacement code snippet for the target line/block (without markdown backticks) so the fix can be applied in one click. Be concrete; cite exact files and rules. Respect all Repository Team Learnings and never flag dismissed patterns. Max ${r.maxFindings} findings, most severe first.${PROFILE_PROMPT[r.profile] ? ` ${PROFILE_PROMPT[r.profile]}` : ""} Today is ${new Date().toISOString().slice(0, 10)}.
+For each finding, include the integer target \`line\` number in the new file and an optional \`suggestion\` containing the exact replacement code snippet for the target line/block (without markdown backticks) so the fix can be applied in one click. The summary is your own 3-5 sentences on this change: what it does and how, how it meets the linked issues and the repository guidelines, and whether outside callers stay safe. Be concrete; cite exact files and rules. Respect all Repository Team Learnings and never flag dismissed patterns. Max ${r.maxFindings} findings, most severe first.${PROFILE_PROMPT[r.profile] ? ` ${PROFILE_PROMPT[r.profile]}` : ""} Today is ${new Date().toISOString().slice(0, 10)}.
 
 PR #${pr.number}: ${pr.title}
 Author: ${pr.author.login}  Base: ${pr.baseRefName} <- Head: ${pr.headRefName}${pr.headSha ? ` (${pr.headSha.slice(0, 7)})` : ""}  Files: ${pr.changedFiles}  +${pr.additions} -${pr.deletions}
 Description:
 ${(pr.body || "(none)").slice(0, c.contextChars ? Math.min(3000, Math.floor(c.contextChars / 10)) : 3000)}
 ${outsideBlock}${incrementalBlock}${issueBlock}${checksBlock}${pathBlock}${learningsBlock}${acceptedBlock}${analyzerPrompt(analyzers)}${sandboxPrompt(sandbox)}${gitHistory?.formatted ? `\nGit Change History (commits in this PR and recent target branch history):\n${gitHistory.formatted.slice(0, 4000)}\n` : ""}${guide ? `\nRepository Review Guidelines from ${guide.file} (MANDATORY: verify all code changes and commits against these rules and flag any violation in findings):\n${guide.text}\n` : ""}
-Diff${diff.length > Math.min(r.diffChars, c.contextChars || Infinity) ? " (over budget: highest-priority files first, the rest named at the end)" : ""}:
-${compressDiff(diff, Math.min(r.diffChars, c.contextChars || Infinity)).diff}`;
+Diff${diff.length > diffBudget ? " (over budget: highest-priority files first, the rest named at the end)" : ""}:
+${compressDiff(diff, diffBudget).diff}`;
 }
 
 // <reflect>
@@ -578,54 +511,61 @@ ${compressDiff(diff, Math.min(r.diffChars, c.contextChars || Infinity)).diff}`, 
 }
 // </reflect>
 
-export async function judge(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSettings = REVIEW_DEFAULTS, guide: Guide | null = null, wantScores = true, gitHistory: GitHistory | null | undefined = null, onProgress: ((partial: Partial<Judgement>) => void) | null = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: CustomCheck[] = [], analyzers: AnalyzerResult[] = [], sandbox: SandboxRun | null = null): Promise<Judgement> {
-  // CodeReviewer cannot answer checks; it always runs next to System One, which owns them.
-  if (c.api === "codereviewer") return reviewWithCodeReviewer(pr, diff, c, guide, gitHistory, onProgress, linkedIssues, learnings, incrementalCtx);
-  const checkDefs = customGates(checks);
-  const text = await askModel(prompt(pr, diff, c, r, guide, wantScores, gitHistory, linkedIssues, learnings, incrementalCtx, outsideImpact, accepted, checkDefs, analyzers, sandbox), { ...c, temperature: r.temperature });
-  // Model output: every field is checked or coerced below before it is stored.
-  let out: { summary?: unknown; verdict?: unknown; scores?: Record<string, unknown> | null; findings?: unknown; walkthrough?: unknown; checks?: unknown };
-  try {
-    out = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
-  } catch {
-    throw new Error("The model did not return valid JSON; try again or pick another model");
-  }
+// What a review run hands the agent besides the prompt.
+export interface AgentAccess { files?: RepoFiles | null; note?: string; log?: AgentLog | null; secrets?: string[] }
+// A field small models write as JSON text.
+const unpacked = (v: unknown): unknown => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return v; } };
+const listOf = (v: unknown): unknown[] => { const x = unpacked(v); return Array.isArray(x) ? x : []; };
+export async function judge(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSettings = REVIEW_DEFAULTS, guide: Guide | null = null, wantScores = true, gitHistory: GitHistory | null | undefined = null, onProgress: ((partial: Partial<Judgement>) => void) | null = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: CustomCheck[] = [], analyzers: AnalyzerResult[] = [], sandbox: SandboxRun | null = null, access: AgentAccess = {}): Promise<Judgement> {
+  const perHunk = c.api === "codereviewer"; // always runs next to System One, which owns scores and checks and verifies its comments
+  const checkDefs = perHunk ? [] : customGates(checks);
   const n = (x: unknown): number => Math.max(0, Math.min(100, Math.round(Number(x)) || 0));
   const str = (x: unknown, max: number): string => String(x ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").slice(0, max); // no HTML comments: they could forge CodeOtter's own comment markers
   const scoreKeys: ScoreKey[] = ["quality", "correctness_risk", "test_coverage", "readability", "pr_hygiene", "blast_radius"];
-  if (wantScores) {
-    const missing = scoreKeys.filter((k) => out.scores?.[k] === null || out.scores?.[k] === "" || !Number.isFinite(Number(out.scores?.[k])));
-    if (missing.length) throw new Error(`${c.provider}/${c.model} returned no usable scores for: ${missing.join(", ")}`);
-  }
-  const answers = out.checks && typeof out.checks === "object" ? (out.checks as Record<string, unknown>) : {};
-  const checkGates = checkDefs.map((g) => {
-    const v = answers[g.id];
-    return { g, yes: v === true || v === "true" || v === "yes" ? 1 : v === false || v === "false" || v === "no" ? 0 : NaN };
-  });
-  const unanswered = checkGates.filter((x) => Number.isNaN(x.yes)).map((x) => x.g.label);
-  if (unanswered.length) throw new Error(`${c.provider}/${c.model} did not answer the pre-merge check(s): ${unanswered.join(", ")}`);
+  const wanted = wantScores && !perHunk ? scoreKeys : [];
+  const reviewed = perHunk ? incrementalCtx?.deltaDiff || diff : diff;
   // "rule": a learning's number in the prompt, kept only when it names one, stored as that learning's id
   const ruleOf = (f: unknown) => { const i = Number((f as { rule?: unknown } | null)?.rule); return Number.isInteger(i) && i >= 1 && i <= learnings.length ? ruleId(learnings[i - 1]) : ""; };
-  let findings: Finding[] = (Array.isArray(out.findings) ? (out.findings as unknown[]) : []).slice(0, 20).map((f) => { const d = deriveSuggestionFromDetail(f, diff); delete d.rule; const rule = ruleOf(f); return rule ? { ...d, rule } : d; });
-  if (r.profile === "chill") findings = findings.filter((f) => f.severity === "high" || f.severity === "medium");
-  // an analyzer tag only for a tool that reported on this file
-  findings = findings.map(({ analyzer, ...f }) => (analyzer && analyzers.some((a) => a.analyzer === analyzer && a.file === f.file) ? { ...f, analyzer } : f));
-  let reflected = "";
-  if (r.reflectMin > 0 && findings.length) {
-    onProgress?.({ summary: `Checking ${findings.length} finding(s) against the diff…` });
-    const before = findings.length;
-    findings = await reflectFindings(pr, diff, c, r, findings);
-    reflected = ` Self-check kept ${findings.length} of ${before} finding(s).`;
-  }
-  return {
-    summary: str(out.summary, 2500 - reflected.length) + reflected,
-    verdict: isVerdict(out.verdict) ? out.verdict : "comment",
-    scores: Object.fromEntries(scoreKeys.slice(0, 5).map((k) => [k, n(out.scores?.[k])])) as Scores,
-    ...(wantScores ? { blastRadius: n(out.scores?.blast_radius) } : {}),
-    findings,
-    walkthrough: (Array.isArray(out.walkthrough) ? (out.walkthrough as ({ file?: unknown; change?: unknown } | null)[]) : []).slice(0, 100).filter((w): w is { file: string; change?: unknown } => !!w && typeof w.file === "string").map((w) => ({ file: str(w.file, 300), change: str(w.change, 500) })),
-    rawOutput: str(text, 20000),
-    ...(checkDefs.length ? { checks: checkGates.map(({ g, yes }) => toGate(g, yes)) } : {}),
+  // Model output: every field is checked or coerced here before it is stored. What it throws goes back to the model.
+  const accept = (out: Record<string, unknown>): Judgement => {
+    if (!/[\p{L}\p{N}]/u.test(str(out.summary, 100))) throw new Error(`${c.provider}/${c.model} returned a review without a summary`); // "…" is the prompt's own placeholder
+    const scores = (unpacked(out.scores) || {}) as Record<string, unknown>;
+    const missing = wanted.filter((k) => scores[k] === null || scores[k] === "" || !Number.isFinite(Number(scores[k])));
+    if (missing.length) throw new Error(`${c.provider}/${c.model} returned no usable scores for: ${missing.join(", ")}`);
+    const given = unpacked(out.checks);
+    const answers = given && typeof given === "object" ? (given as Record<string, unknown>) : {};
+    const checkGates = checkDefs.map((g) => {
+      const v = answers[g.id];
+      return { g, yes: v === true || v === "true" || v === "yes" ? 1 : v === false || v === "false" || v === "no" ? 0 : NaN };
+    });
+    const unanswered = checkGates.filter((x) => Number.isNaN(x.yes)).map((x) => x.g.label);
+    if (unanswered.length) throw new Error(`${c.provider}/${c.model} did not answer the pre-merge check(s): ${unanswered.join(", ")}`);
+    let findings: Finding[] = listOf(out.findings).slice(0, 20).map((f) => { const d = deriveSuggestionFromDetail(f, reviewed); delete d.rule; const rule = ruleOf(f); return rule ? { ...d, rule } : d; });
+    if (r.profile === "chill" && !perHunk) findings = findings.filter((f) => f.severity === "high" || f.severity === "medium");
+    // an analyzer tag only for a tool that reported on this file
+    findings = findings.map(({ analyzer, ...f }) => (analyzer && analyzers.some((a) => a.analyzer === analyzer && a.file === f.file) ? { ...f, analyzer } : f));
+    return {
+      summary: str(out.summary, 2500),
+      verdict: isVerdict(out.verdict) ? out.verdict : "comment",
+      scores: Object.fromEntries(scoreKeys.slice(0, 5).map((k) => [k, n(scores[k])])) as Scores,
+      ...(wanted.length ? { blastRadius: n(scores.blast_radius) } : {}),
+      findings,
+      walkthrough: (listOf(out.walkthrough) as ({ file?: unknown; change?: unknown } | null)[]).slice(0, 100).filter((w): w is { file: string; change?: unknown } => !!w && typeof w.file === "string").map((w) => ({ file: str(w.file, 300), change: str(w.change, 500) })),
+      ...(checkDefs.length ? { checks: checkGates.map(({ g, yes }) => toGate(g, yes)) } : {}),
+    };
   };
+  const files = readsFiles(c) ? access.files || null : null;
+  const review = await runReviewAgent({
+    prompt: perHunk ? `Review pull request #${pr.number}` : prompt(pr, diff, c, r, guide, wantScores, gitHistory, linkedIssues, learnings, incrementalCtx, outsideImpact, accepted, checkDefs, analyzers, sandbox, !!files),
+    c: { ...c, temperature: r.temperature },
+    submit: { scores: wanted, checks: checkDefs, rules: learnings.length > 0 },
+    accept, ...access, files,
+    codereviewer: { hunks: perHunk ? splitHunks(reviewed) : [], learnings },
+  });
+  if (perHunk || !(r.reflectMin > 0) || !review.findings.length) return review;
+  onProgress?.({ summary: `Checking ${review.findings.length} finding(s) against the diff…` });
+  const findings = await reflectFindings(pr, diff, c, r, review.findings);
+  const reflected = ` Self-check kept ${findings.length} of ${review.findings.length} finding(s).`;
+  return { ...review, findings, summary: review.summary.slice(0, 2500 - reflected.length) + reflected };
 }
 const isVerdict = (v: unknown): v is Verdict => v === "approve" || v === "comment" || v === "request_changes";
