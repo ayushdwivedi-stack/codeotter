@@ -95,7 +95,8 @@ export async function collectFeedback(repo: string, prUrl: string, final = false
   const forge = isForgeRepo(repo) ? forgeOf(repo) : null;
   const ours = new Map<string, { t: ThreadComment[]; reactions: Reactions | null }>();
   for (const t of threads.slice(0, 60)) {
-    const a = t[0] && !t[0].bot ? anchorOf(t[0].body) : null;
+    // ours by its marker, not its author: the GitHub App posts as a bot
+    const a = t[0] ? anchorOf(t[0].body) : null;
     if (!a) continue;
     // GitHub lists reactions with the comment; Gitea/Forgejo and GitLab are asked per comment; elsewhere there are none
     const reactions = t[0].reactions ?? (forge?.reactions ? await forge.reactions(repo, n, t[0]).catch(() => null) : null);

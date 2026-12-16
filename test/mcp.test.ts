@@ -218,7 +218,12 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
     assert.match(JSON.parse(devPrompts.result.content[0].text).prompts.all, /Missing upper bound/);
 
     const devRules = (await (await rpc("dev-token", { jsonrpc: "2.0", id: 14, method: "tools/call", params: { name: "codeotter_get_learned_rules", arguments: { repo: "acme/api" } } }, { query: "?org=acme" })).json()) as { result: { isError?: boolean; content: { text: string }[] } };
-    assert.deepEqual(JSON.parse(devRules.result.content[0].text), { repo: "acme/api", rules: ["Always validate input schemas"] });
+    assert.deepEqual(JSON.parse(devRules.result.content[0].text), { repo: "acme/api", rules: ["Always validate input schemas"], suggested: [] });
+
+    const rule = (text: string, status: string) => ({ text, status, source: "model", fixed: 0, ignored: 0, dismissed: 0, up: 0, down: 0, evidence: [], support: 2, at: "" });
+    settings["learned:acme/api"] = { signals: [], rules: { a: rule("Do not flag magic numbers in tests", "suggested"), b: rule("Old rule", "off"), c: rule("Refused rule", "rejected") } };
+    const withDraft = (await (await rpc("dev-token", { jsonrpc: "2.0", id: 14, method: "tools/call", params: { name: "codeotter_get_learned_rules", arguments: { repo: "acme/api" } } }, { query: "?org=acme" })).json()) as { result: { content: { text: string }[] } };
+    assert.deepEqual(JSON.parse(withDraft.result.content[0].text), { repo: "acme/api", rules: ["Always validate input schemas"], suggested: ["Do not flag magic numbers in tests"] }, "suggested apart from active; off and rejected left out");
 
     const devGates = (await (await rpc("dev-token", { jsonrpc: "2.0", id: 15, method: "tools/call", params: { name: "codeotter_get_gates", arguments: { repo: "acme/api" } } }, { query: "?org=acme" })).json()) as { result: { isError?: boolean; content: { text: string }[] } };
     assert.equal(JSON.parse(devGates.result.content[0].text).customChecks[0].label, "API changelog");
