@@ -51,7 +51,7 @@ Lists hold up to 50 entries of 200 characters each; a path instruction's text is
 
 ## Custom pre-merge checks
 
-A custom check is a yes/no question about the pull request. CodeOtter asks it next to the built-in [merge gates](/docs/dual-engine#system-1-system-one-model), and yes passes. Add checks in **Repository settings → Review → Pre-merge checks**, each with:
+A custom check is a yes/no question about the pull request. CodeOtter asks it next to the built-in [merge gates](/docs/dual-engine#decision-model), and yes passes. Add checks in **Repository settings → Review → Pre-merge checks**, each with:
 
 - **Name**, for example `Changelog`.
 - **Question (yes passes)**, for example `Does a change to a public API come with a CHANGELOG entry?` The `.codeotter.json` key is `instructions`.
@@ -59,7 +59,7 @@ A custom check is a yes/no question about the pull request. CodeOtter asks it ne
 
 A repository has up to 20 checks, a name holds up to 80 characters and a question up to 500.
 
-The System One model asks the questions as extra gates (in chunks for local runtimes). Without a System One model, the language model answers them in its review. Results appear with the gates on the review page and in the posted scores and review comments.
+The decision model answers the questions as extra gates (in chunks for local runtimes). Without a decision model, the language model answers them in its review. Results appear with the gates on the review page and in the posted scores and review comments.
 
 ### `codeotter/checks`
 

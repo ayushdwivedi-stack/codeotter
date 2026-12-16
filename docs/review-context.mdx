@@ -16,7 +16,7 @@ Connect a tracker under **Settings → System → Issue trackers** (admins and o
 
 A pull request's title, branch and description are scanned for ticket keys: Jira keys of the configured projects, Linear keys of the configured teams, and `linear.app` issue links. Plain look-alikes such as `UTF-8` or `SHA-256` never match.
 
-Each ticket's title, description and acceptance criteria join the pull request's linked issues. For Jira the criteria come from the field named *Acceptance Criteria*, for Linear from the description's *Acceptance criteria* section. They reach the review prompt, the System One `Issue requirements` gate, the PR comment and the badges on the review page, shown by key (`ABC-123`).
+Each ticket's title, description and acceptance criteria join the pull request's linked issues. For Jira the criteria come from the field named *Acceptance Criteria*, for Linear from the description's *Acceptance criteria* section. They reach the review prompt, the decision model's `Issue requirements` gate, the PR comment and the badges on the review page, shown by key (`ABC-123`).
 
 Jira Cloud is read through REST v3, Jira Data Center through REST v2 and Linear through its GraphQL API. Tokens go only to the configured Jira address and `api.linear.app`, redirects are not followed and fetched tickets are cached for five minutes.
 
@@ -66,7 +66,7 @@ A first clone that takes longer than the review's 8 seconds shows *Timed out* an
 
 The clone comes from the configured server only, with the provider's access token (`read:repository`) in git's environment for that fetch. The token is not written to disk, and redirects are refused. CodeOtter needs `git` on its `PATH`; the Docker image has it. For a server behind a private CA, set `GIT_SSL_CAINFO` as for the [sandbox run](#host).
 
-Usages join the language model prompt, the System One state, the blast radius score and the Mermaid diagram, where they appear as outside-repository nodes labelled with their repository. The review page lists them under *Blast radius details*. A developer sees usages only from the repositories assigned to them, and a count for the rest. Posted PR comments carry totals only, with no repository names or code.
+Usages join the language model prompt, the decision model input, the blast radius score and the Mermaid diagram, where they appear as outside-repository nodes labelled with their repository. The review page lists them under *Blast radius details*. A developer sees usages only from the repositories assigned to them, and a count for the rest. Posted PR comments carry totals only, with no repository names or code.
 
 ## Sandbox run
 
@@ -86,7 +86,7 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
 The container runs as a non-root user with 2 CPUs, 2 GB of memory, 256 processes and no host environment. Only the setup step can get network access, and only when an admin turns on **setup network**.
 
 - The commands come only from Repository settings, never from the model, the pull request or `.codeotter.json`.
-- The language model, or System One with a yes/no question per target when there is no language model, picks which of the listed test targets to run. A pick outside the list is dropped.
+- The language model, or the decision model with a yes/no question per target when there is no language model, picks which of the listed test targets to run. A pick outside the list is dropped.
 - Pass or fail, the exit code, the failed tests (parsed from TAP, Jest/Vitest, pytest, go and cargo output) and the end of the output go to both engines as untrusted evidence, and to a **Sandbox run** section on the review page. A run that cannot start shows its error.
 - A time-out or cancel removes the container and the temporary tree.
 
