@@ -1,44 +1,44 @@
 ---
-title: Local GGUF & sidecar runtime
-description: Run CodeOtter's models on your own machine with llama-server, ggmlc laya and the Microsoft CodeReviewer sidecar.
+title: Local models (offline)
+description: Run CodeOtter's models on your own machine with llama-server, ggmlc laya and Microsoft CodeReviewer.
 ---
 
-Review PRs with every model on your own machine, even on an airplane or in an air-gapped data center. CodeOtter manages on-demand sidecar runtimes so System 2 prose, System 1 scoring and per-hunk comments all run locally.
+Review PRs with every model on your own machine, even on an airplane or in an air-gapped data center. CodeOtter starts and stops the local runtimes for you, so the written review, the scoring and the per-hunk comments all run locally.
 
 ![CodeOtter offline vault](/images/offline-vault.jpg)
 
 <Callout title="TL;DR">
   Open **Settings → System → Local models**, click a model to download it from Hugging Face, then pick it as your
-  System 1 or System 2 engine. CodeOtter starts the matching sidecar on the first review and stops it after fifteen
+  decision model or language model. CodeOtter starts the matching runtime on the first review and stops it after fifteen
   idle minutes.
 </Callout>
 
-## The three sidecar runtimes
+## The three local runtimes
 
-CodeOtter starts the sidecar that matches the model kind declared in `models.json`. None of them run unless a review needs them.
+A runtime (also called a sidecar) is a small program that runs a model next to CodeOtter. CodeOtter starts the one that matches the model kind declared in `models.json`. None of them run unless a review needs them.
 
-- **`llama-server` (System 2 GGUF language model)**: the `llama.cpp` server for GGUF checkpoints over an OpenAI-shaped HTTP endpoint. Used for summaries, file walkthroughs and structured findings.
-- **`ggmlc laya` (System 1 typed decisions)**: speaks `POST /v1/systemone`, the same rubric endpoint as the hosted System 1 path. Requests are chunked to `maxQuestions: 8` and the diff is sized to `contextChars` for predictable latency. Returns the six gauges and nine gates without an LLM call.
-- **Microsoft CodeReviewer (System 2 hunk comments)**: a Python venv runtime (`runtimes/codereviewer/serve.py`) for per-hunk review comments. Each comment is checked by System One, and only those it judges, with at least 0.7 confidence, to name a concrete problem become findings.
+- **`llama-server` (language model)**: the `llama.cpp` server. It runs models stored as GGUF, a common file format for local models, over an OpenAI-shaped HTTP endpoint. Used for summaries, file walkthroughs and structured findings.
+- **`ggmlc laya` (decision model)**: speaks `POST /v1/systemone`, the same rubric endpoint as a hosted decision model. Requests are chunked to `maxQuestions: 8` and the diff is sized to `contextChars` for predictable latency. Returns the six gauges and nine gates without an LLM call.
+- **Microsoft CodeReviewer (hunk comments)**: a Python venv runtime (`runtimes/codereviewer/serve.py`) for per-hunk review comments. Each comment is checked by the decision model, and only those it judges, with at least 0.7 confidence, to name a concrete problem become findings.
 
 ## Model catalog
 
-Every model in **Settings → System → Local models** is a Hugging Face repository. One click downloads the GGUF, its metadata and a verified-ready stamp into `PR_SCORER_DATA`.
+Every model in **Settings → System → Local models** is a Hugging Face repository. One click downloads the model file, its metadata and a verified-ready stamp into `PR_SCORER_DATA`.
 
 | Model | Engine role | Ideal for | Hugging Face |
 | :--- | :--- | :--- | :--- |
-| **Laya Typed-Decisions** | System 1 (scores & gates) | Instant rubric scoring and gate checks | [`mys/laya-typed-decisions-GGUF`](https://huggingface.co/mys/laya-typed-decisions-GGUF) |
-| **Kev 0.8B** | System 1 (scores & gates) | High-confidence decision calibration | [`mys/kev-0.8b-GGUF`](https://huggingface.co/mys/kev-0.8b-GGUF) |
-| **Kev 4B** | System 1 (scores & gates) | Most accurate local scoring, best with a GPU | [`mys/kev-4b-GGUF`](https://huggingface.co/mys/kev-4b-GGUF) |
-| **Qwen2.5-Coder 1.5B** | System 2 (prose & walkthrough) | Fast local walkthroughs on laptops | [`Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF) |
-| **Qwen2.5-Coder 7B** | System 2 (prose & walkthrough) | In-depth critiques and findings | [`Qwen/Qwen2.5-Coder-7B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) |
-| **Microsoft CodeReviewer** | System 2 (hunk findings) | Diff-hunk comment generation | [`microsoft/codereviewer`](https://huggingface.co/microsoft/codereviewer) |
+| **Laya Typed-Decisions** | Decision model (scores & gates) | Instant rubric scoring and gate checks | [`mys/laya-typed-decisions-GGUF`](https://huggingface.co/mys/laya-typed-decisions-GGUF) |
+| **Kev 0.8B** | Decision model (scores & gates) | High-confidence decision calibration | [`mys/kev-0.8b-GGUF`](https://huggingface.co/mys/kev-0.8b-GGUF) |
+| **Kev 4B** | Decision model (scores & gates) | Most accurate local scoring, best with a GPU | [`mys/kev-4b-GGUF`](https://huggingface.co/mys/kev-4b-GGUF) |
+| **Qwen2.5-Coder 1.5B** | Language model (prose & walkthrough) | Fast local walkthroughs on laptops | [`Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF) |
+| **Qwen2.5-Coder 7B** | Language model (prose & walkthrough) | In-depth critiques and findings | [`Qwen/Qwen2.5-Coder-7B-Instruct-GGUF`](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) |
+| **Microsoft CodeReviewer** | Language model (hunk findings) | Diff-hunk comment generation | [`microsoft/codereviewer`](https://huggingface.co/microsoft/codereviewer) |
 
 Multi-shard checkpoints are checked together by `modelReady(m)` before any review is dispatched, so a partial download never reaches a review.
 
 ## GPU detection and CPU fallback
 
-The local-models manager installs a runtime when you download the first model that needs it. It tries the archives that `models.json` lists for your platform in order, keeps the first one that downloads and unpacks, and moves to the next only if that one fails. For `llama-server`, Windows x64, Linux x64 and Linux arm64 list a Vulkan build before a CPU build, macOS has one build each for Apple Silicon and Intel, and Windows arm64 has a CPU build only. `ggmlc laya` has one build each for Windows x64 (Vulkan), Linux x64 (Vulkan) and Apple Silicon (Metal) and no CPU-only build; on other platforms, pick a hosted System 1 model.
+The local-models manager installs a runtime when you download the first model that needs it. It tries the archives that `models.json` lists for your platform in order, keeps the first one that downloads and unpacks, and moves to the next only if that one fails. For `llama-server`, Windows x64, Linux x64 and Linux arm64 list a Vulkan build before a CPU build, macOS has one build each for Apple Silicon and Intel, and Windows arm64 has a CPU build only. `ggmlc laya` has one build each for Windows x64 (Vulkan), Linux x64 (Vulkan) and Apple Silicon (Metal) and no CPU-only build; on other platforms, pick a hosted decision model.
 
 ## Air-gapped operation
 
@@ -46,7 +46,7 @@ Once a model and its runtime archive are on disk, a review with the default sett
 
 <Steps>
 <Step>
-Download the model GGUF and the sidecar runtime archive on a build host with internet access.
+Download the model file (`.gguf`) and the runtime archive on a build host with internet access.
 </Step>
 <Step>
 Copy them into `PR_SCORER_DATA/models/<id>/` using the exact filenames declared in `models.json` (one per `files[]` entry).
@@ -64,5 +64,5 @@ Run the review. The diff goes only to the local model, and the review goes back 
 
 ## Resource management
 
-- **On-demand lifecycle**: runtimes start on the first review and stop after **15 idle minutes** to save memory and battery. A review requested while a sidecar is shutting down waits for the new boot instead of racing a half-loaded model.
-- **Context sizing**: diffs and questions are formatted to fit each model's context window. Small-context System One models read a digest of the whole change (every file with line counts, tests, areas, then the largest hunks).
+- **On-demand lifecycle**: runtimes start on the first review and stop after **15 idle minutes** to save memory and battery. A review requested while a runtime is shutting down waits for the new boot instead of racing a half-loaded model.
+- **Context sizing**: diffs and questions are formatted to fit each model's context window. Small-context decision models read a digest of the whole change (every file with line counts, tests, areas, then the largest hunks).

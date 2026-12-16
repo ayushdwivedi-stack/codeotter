@@ -76,7 +76,7 @@ The same prompts are available to coding agents through the [MCP server](/docs/m
 
 ## Team learnings and accepted fixes
 
-- **Dismiss & remember rule**: dismissing a finding stores a repository learning that is added to future language model and System 1 prompts. A reply with `@codeotter remember <rule>` saves one too.
+- **Dismiss & remember rule**: dismissing a finding stores a repository learning that is added to future language model and decision model prompts. A reply with `@codeotter remember <rule>` saves one too.
 - **Accepted fixes**: when a re-review finds that the author applied an earlier CodeOtter suggestion, the fix is remembered, and later reviews look for the same kinds of problems. The 10 most recent are included in reviews; the list (up to 30) is editable.
 
 Both are managed in **Repository settings** (**Settings → Manage repositories → ⚙️**): the accepted fixes under Review, and the **Learnings** table below.
@@ -110,7 +110,7 @@ Re-reviewing a pull request runs an incremental, commit-by-commit review (`prevS
 
 ### Resolve fixed comments
 
-On a re-review, CodeOtter's own inline comments that the push since fixed are resolved. A finding the re-review no longer reports is checked against the delta diff (a yes/no answer from System One, or the language model), and only the ones judged fixed are touched. What happens depends on the git server:
+On a re-review, CodeOtter's own inline comments that the push since fixed are resolved. A finding the re-review no longer reports is checked against the delta diff (a yes/no answer from the decision model, or the language model), and only the ones judged fixed are touched. What happens depends on the git server:
 
 | Git server | What CodeOtter does |
 | --- | --- |

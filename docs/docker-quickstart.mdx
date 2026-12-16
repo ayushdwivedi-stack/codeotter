@@ -142,7 +142,7 @@ A [sandbox run](/docs/review-context#sandbox-run) executes a repository's tests 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `GH_TOKEN` | For GitHub | A token with repo read access. Authenticates `gh` inside the container. A token saved under **Settings → System → Git providers → GitHub** takes precedence. Posting comments or commit statuses back to a pull request needs a token with write access to that repository. |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | No | Hosted System 2 models. Not needed with local GGUF sidecars. See [BYOK provider config](/docs/byok-config). |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | No | Your own API key (BYOK) for a hosted language model. Not needed with local models. See [Use your own API key (BYOK)](/docs/byok-config). |
 | `FORGEJO_URL`, `FORGEJO_TOKEN` | No | Enable the [Forgejo](/docs/forgejo) integration. |
 | `GITEA_URL`, `GITEA_TOKEN` | No | Enable the [Gitea](/docs/gitea) integration. |
 | `GITLAB_URL`, `GITLAB_TOKEN` | No | Enable the [GitLab](/docs/gitlab) integration: the server origin (`https://gitlab.com` or your own) and an access token. |

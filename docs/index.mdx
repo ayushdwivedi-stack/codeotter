@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: CodeOtter is the self-hosted AI pull request reviewer with calibrated scores, merge gates and a deterministic System 1 engine, free to self-host under AGPL-3.0.
+description: CodeOtter is the self-hosted AI pull request reviewer with calibrated scores, merge gates and a dedicated decision model, free to self-host under AGPL-3.0.
 ---
 
 **CodeOtter** is a free-to-self-host pull request review platform for engineering teams who want calibrated code intelligence without paying per seat. CodeOtter is self-hosted, so your code goes to the provider you choose and not through a CodeOtter cloud.
@@ -11,7 +11,7 @@ Every review produces:
 - **9 binary merge gates**: `Title`, `Description`, `Security`, `Complexity`, `Tests`, `Docs`, `Scope`, `Guidelines` and `Issue Requirements`.
 - **A written review**: walkthrough, file cohorts and severity-ranked findings with committable `suggestion` fixes.
 
-Run it **100% offline** with open-weight Hugging Face models (`llama.cpp` and `ggmlc` sidecars), or connect your own key for Claude, OpenAI, MiniMax or OpenRouter.
+Run it **100% offline** with open-weight Hugging Face models (served by `llama.cpp` and `ggmlc`), or use your own API key (BYOK) for Claude, OpenAI, MiniMax or OpenRouter.
 
 ![CodeOtter dual engine](/images/dual-engine.jpg)
 
@@ -21,8 +21,8 @@ Run it **100% offline** with open-weight Hugging Face models (`llama.cpp` and `g
   <Card title="Quickstart" href="/docs/quickstart" description="Review your first diff with one npx command, or run the web app from a clone." />
   <Card title="Docker quickstart" href="/docs/docker-quickstart" description="One-click VPS install, Compose file and automatic updates." />
   <Card title="GitHub Actions" href="/docs/github-action" description="Two actions: one needs only a model key, one connects to your CodeOtter server." />
-  <Card title="BYOK provider config" href="/docs/byok-config" description="Connect Claude, OpenAI, MiniMax, OpenRouter or any OpenAI-compatible endpoint." />
-  <Card title="Local GGUF & sidecars" href="/docs/local-gguf-sidecar" description="Air-gapped reviews with local System 1 and System 2 models." />
+  <Card title="Use your own API key (BYOK)" href="/docs/byok-config" description="Connect Claude, OpenAI, MiniMax, OpenRouter or any OpenAI-compatible endpoint." />
+  <Card title="Local models (offline)" href="/docs/local-gguf-sidecar" description="Air-gapped reviews with a local decision model and language model." />
 </Cards>
 
 ## CodeOtter is right for your team if
@@ -40,11 +40,11 @@ GitHub, GitLab, Bitbucket (Cloud and Data Center), Azure DevOps, Forgejo and Git
 
 ## Supported models and providers
 
-Mix and match System 1 and System 2 engines freely:
+Mix and match decision models and language models freely:
 
-- **Hosted (BYOK)**: Claude Opus / Sonnet, OpenAI GPT-5, MiniMax-M3, OpenRouter, Cloudflare Clef, TypeSafe Jev.
+- **Hosted, with your own API key (BYOK)**: Claude Opus / Sonnet, OpenAI GPT-5, MiniMax-M3, OpenRouter, Cloudflare Clef, TypeSafe Jev.
 - **Local / open weights**: Qwen2.5-Coder (1.5B / 7B), DeepSeek-Coder / V3, Llama 3.1 / 3.3, Microsoft CodeReviewer, Laya Typed-Decisions, Kev 0.8B / 4B, Ollama.
-- **Anything else** that speaks the OpenAI API or ships as a GGUF.
+- **Anything else** that speaks the OpenAI API or ships as a GGUF model file.
 
 ## License
 

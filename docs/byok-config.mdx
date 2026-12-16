@@ -1,9 +1,9 @@
 ---
-title: BYOK provider config
-description: Connect Claude, OpenAI, MiniMax or OpenRouter to CodeOtter with your own key, or any OpenAI-compatible endpoint, and pair System 1 with System 2.
+title: Use your own API key (BYOK)
+description: Use your own API key (BYOK) for Claude, OpenAI, MiniMax, OpenRouter or any OpenAI-compatible endpoint, and pair a language model with a decision model.
 ---
 
-Plug your own Claude, OpenAI, MiniMax or OpenRouter key into CodeOtter. CodeOtter is self-hosted, so your code goes to the provider you choose and not through a CodeOtter cloud.
+With BYOK (bring your own key), you use your own API key for the AI provider you choose. Plug your own Claude, OpenAI, MiniMax or OpenRouter key into CodeOtter. CodeOtter is self-hosted, so your code goes to the provider you choose and not through a CodeOtter cloud.
 
 <Callout title="TL;DR">
   Open **Settings → System → Model provider**, choose from Claude, OpenAI, MiniMax, or OpenRouter, paste your key, save it, then click **Test**.
@@ -16,7 +16,7 @@ Plug your own Claude, OpenAI, MiniMax or OpenRouter key into CodeOtter. CodeOtte
 
 CodeOtter is self-hosted, so every provider it talks to is a connection your team controls. The model vendor bills your organization directly, usage appears on your own dashboard, and your code never routes through a shared third-party account.
 
-CodeOtter runs a [dual engine](/docs/dual-engine): a language model (System 2) that writes the review, and a deterministic rubric engine (System 1, `POST /v1/systemone`) that returns the six 0–100 gauges and the nine merge gates. Either can be hosted or local, and you choose each engine once for the whole installation.
+CodeOtter runs a [dual engine](/docs/dual-engine): a language model that writes the review, and a decision model (labelled **System One** in the app, `POST /v1/systemone`) that returns the six 0–100 gauges and the nine merge gates. Either can be hosted or local, and you choose each engine once for the whole installation.
 
 ## Hosted providers
 
@@ -26,7 +26,7 @@ CodeOtter runs a [dual engine](/docs/dual-engine): a language model (System 2) t
 - **OpenAI**: GPT-class models via `OPENAI_API_KEY` (default `gpt-6.2-sol`). Any OpenAI model id is passed through unchanged. CodeOtter leaves `temperature` out for GPT-5 and later and o-series models, which refuse it.
 - **Google Gemini**: `gemini-2.5-flash` or `gemini-2.5-pro` via `GEMINI_API_KEY`.
 - **MiniMax**: MiniMax-M3 or MiniMax-M2.5 through the MiniMax API, using the key issued by MiniMax (`MINIMAX_API_KEY`).
-- **OpenRouter**: one `OPENROUTER_API_KEY` for every model OpenRouter routes to, including Claude, OpenAI and MiniMax, on one bill. Use it to switch System 2 providers without re-entering credentials.
+- **OpenRouter**: one `OPENROUTER_API_KEY` for every model OpenRouter routes to, including Claude, OpenAI and MiniMax, on one bill. Use it to switch language model providers without re-entering credentials.
 - **Groq**: `openai/gpt-oss-120b` via `GROQ_API_KEY`.
 - **DeepSeek**: `deepseek-flash` or `deepseek-v4-pro` via `DEEPSEEK_API_KEY`.
 
@@ -42,18 +42,18 @@ Model id:  your-model-name
 API key:   sk-...
 ```
 
-Use this for self-hosted Ollama, vLLM, LiteLLM proxies, internal AI gateways, or any service that returns OpenAI-shaped JSON. Microsoft CodeReviewer is a separate, local option: download it under **Settings → System → Local models**. It writes diff-hunk review comments only, so pair it with a System 1 model for the scores and gates.
+Use this for self-hosted Ollama, vLLM, LiteLLM proxies, internal AI gateways, or any service that returns OpenAI-shaped JSON. Microsoft CodeReviewer is a separate, local option: download it under **Settings → System → Local models**. It writes diff-hunk review comments only, so pair it with a decision model for the scores and gates.
 
-## Pairing System 1 and System 2
+## Pairing a decision model and a language model
 
 CodeOtter runs two engines, and you pick each one independently:
 
-- **System 2** is the BYOK provider above. It writes the review, walkthrough, findings and inline committable `suggestion` blocks.
-- **System 1** is the rubric engine. Run it locally with a model you download under **Settings → System → Local models** (Laya typed-decisions, Kev 0.8B, or Kev 4B, the most accurate and best with a GPU), or point it at TypeSafe Jev, Cloudflare Clef through OpenRouter, or a custom System One endpoint that speaks the typed System One contract.
+- **The language model** is the provider you connected with your own API key above. It writes the review, walkthrough, findings and inline committable `suggestion` blocks.
+- **The decision model** answers the scoring questions and merge gates. The app labels it **System One**. Run it locally with a model you download under **Settings → System → Local models** (Laya typed-decisions, Kev 0.8B, or Kev 4B, the most accurate and best with a GPU), or point it at TypeSafe Jev, Cloudflare Clef through OpenRouter, or a custom endpoint that speaks the same `POST /v1/systemone` contract.
 
-For a hosted System 1 provider, **Context size (characters)** in the System One dialog sets how much of the diff is sent per request (empty: 80,000). Lower it if the provider rejects large pull requests. When the provider answers `max_tokens_exceeded`, CodeOtter retries once with the compact summary local models get (changed files and the largest hunks); if that also fails, the review fails with the provider's error. Scores never fall back to the language model.
+For a hosted decision model, **Context size (characters)** in the **System One** dialog sets how much of the diff is sent per request (empty: 80,000). Lower it if the provider rejects large pull requests. When the provider answers `max_tokens_exceeded`, CodeOtter retries once with the compact summary local models get (changed files and the largest hunks); if that also fails, the review fails with the provider's error. Scores never fall back to the language model.
 
-A common setup is Claude for System 2 prose plus a local Laya sidecar for System 1 scoring: System 1 runs on your machine, and System 2 sends the diff and its surrounding context to Anthropic.
+A common setup is Claude as the language model plus Laya as a local decision model: the scoring runs on your machine, and the language model call sends the diff and its surrounding context to Anthropic.
 
 ## Where keys live
 
@@ -61,4 +61,4 @@ Keys are stored in the `pb_data` volume next to PocketBase auth. Keys set in `.e
 
 ## Verifying it works
 
-Check the engines under **Settings → System → Model provider**: **Review engines** lists the provider, model and status of **Language model** (System 2) and **System One** (System 1). Then, under an onboarded repository in the sidebar, go to **Open pull requests** and click **Review →** next to a pull request. The review starts on its own, and once it finishes the review page shows the gauges and, under **Pre-merge checks**, the merge gates. If System 2 returns an error such as a `401` or `429`, the review page shows the provider's error message instead of the review. There is no fallback to System 1 alone, so fix the key or wait out the rate limit, then reload the review.
+Check the engines under **Settings → System → Model provider**: **Review engines** lists the provider, model and status of **Language model** and **System One** (the decision model). Then, under an onboarded repository in the sidebar, go to **Open pull requests** and click **Review →** next to a pull request. The review starts on its own, and once it finishes the review page shows the gauges and, under **Pre-merge checks**, the merge gates. If the language model returns an error such as a `401` or `429`, the review page shows the provider's error message instead of the review. There is no fallback to the decision model alone, so fix the key or wait out the rate limit, then reload the review.

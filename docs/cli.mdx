@@ -74,9 +74,9 @@ See [MCP server and plugin](/docs/mcp) for the MCP tools, the HTTP endpoint, [ac
 
 ## Same engines as the web app
 
-- `review`, `pr`, `ci` and the MCP server run the installation's configured language and System One models through `core/server.ts`. A configured System One model owns every score and gate; `--provider` / `--model` override the language model only. Findings go through the same [self-check](/docs/review-features#self-check).
+- `review`, `pr`, `ci` and the MCP server run the installation's configured language and decision models through `core/server.ts`. A configured decision model (**System One** in the app) owns every score and gate; `--provider` / `--model` override the language model only. Findings go through the same [self-check](/docs/review-features#self-check).
 - **Smart context** scans for outside callers and checks cross-file contract safety.
-- **Pre-merge gates** (title, description, security, complexity, tests, documentation, scope and [repository guidelines](/docs/repository-guidelines)) are answered by the System One model, and are absent without one.
+- **Pre-merge gates** (title, description, security, complexity, tests, documentation, scope and [repository guidelines](/docs/repository-guidelines)) are answered by the decision model, and are absent without one.
 - Works offline with local `llama.cpp` / Ollama, or with hosted keys (Claude, OpenAI, Gemini, MiniMax, OpenRouter, Groq, DeepSeek).
 
 ## The TUI

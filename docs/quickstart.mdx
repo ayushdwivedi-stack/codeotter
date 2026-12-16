@@ -27,7 +27,7 @@ export ANTHROPIC_API_KEY=sk-ant-...
 npx -y codeotter review --provider anthropic --model claude-sonnet-5-5
 ```
 
-`--provider` also takes `openai`, `gemini`, `minimax`, `openrouter`, `groq` and `deepseek`, with the key in `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MINIMAX_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY` or `DEEPSEEK_API_KEY` (see [BYOK provider config](/docs/byok-config)). With no key, the error names the variable to set.
+`--provider` also takes `openai`, `gemini`, `minimax`, `openrouter`, `groq` and `deepseek`, with the key in `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MINIMAX_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY` or `DEEPSEEK_API_KEY` (see [Use your own API key (BYOK)](/docs/byok-config)). With no key, the error names the variable to set.
 
 </Tab>
 <Tab value="Local model (Ollama)">
@@ -42,7 +42,7 @@ This talks to Ollama at `http://localhost:11434/v1` and uses `qwen2.5-coder:late
 </Tab>
 </Tabs>
 
-The scorecard shows six 0–100 gauges, a summary and a file walkthrough. With only a language model, the model writes the scores and no merge gates are reported. Calibrated scores and the gates need a System One model (see [How it works: the dual engine](/docs/dual-engine)).
+The scorecard shows six 0–100 gauges, a summary and a file walkthrough. With only a language model, the model writes the scores and no merge gates are reported. Calibrated scores and the gates need a decision model, labelled **System One** in the app (see [How it works: the dual engine](/docs/dual-engine)).
 
 ### Add it to your editor (MCP)
 
@@ -128,7 +128,7 @@ Production mode with PocketBase started by `bin/start.sh`. It needs a `pocketbas
 ### Review a pull request
 
 1. Paste a GitHub, Forgejo or Gitea PR URL, or pick one of your repositories in the sidebar.
-2. Choose a provider under **Settings → System → Model provider** (see [BYOK provider config](/docs/byok-config)), or download an offline model under **Settings → System → Local models** (see [Local GGUF & sidecars](/docs/local-gguf-sidecar)).
+2. Choose a provider under **Settings → System → Model provider** (see [Use your own API key (BYOK)](/docs/byok-config)), or download an offline model under **Settings → System → Local models** (see [Local models (offline)](/docs/local-gguf-sidecar)).
 3. Get a calibrated review in seconds, or query `/api/score?pr=<url|number>` for JSON.
 
 </Step>

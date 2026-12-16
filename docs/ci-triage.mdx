@@ -1,16 +1,16 @@
 ---
 title: Fast triage in CI
-description: Use the codeotter/triage commit status to stop a long CI pipeline early when System One rates a pull request as risky.
+description: Use the codeotter/triage commit status to stop a long CI pipeline early when the decision model rates a pull request as risky.
 ---
 
-CodeOtter's System One model rates every new or updated pull request (correctness risk and blast radius) within minutes and sets the `codeotter/triage` commit status:
+CodeOtter's decision model (labelled **System One** in the app) rates every new or updated pull request (correctness risk and blast radius) within minutes and sets the `codeotter/triage` commit status:
 
 | Status | Meaning |
 | --- | --- |
 | `pending` | Triage running |
 | `success` | Risk below the threshold: let the pipeline run |
 | `failure` | Risk at or above the threshold: stop and look at the change |
-| `error` | System One failed (model not loaded, runtime error). The reason is in the status description |
+| `error` | The decision model failed (model not loaded, runtime error). The reason is in the status description |
 
 Turn it on under **Admin → Model provider → Fast triage** (Automatic, Fail status at risk). CodeOtter polls onboarded repositories every two minutes, so it needs no inbound webhook and works on a local install. With **Post scores on PR** on for the repository (the default), the same result is also posted as a PR comment that updates on each push. `POST /api/triage?pr=` runs one on demand.
 
@@ -69,7 +69,7 @@ Triage reads a digest of the whole change sized to the model's context (every ch
 
 ## How the default was chosen
 
-**Fail triage at risk** defaults to 75. That value was picked by hand. It has been measured once, with the two small local models below, and the measurement did not support any threshold, so the default has not been recalibrated. It has not been measured with a hosted System One model.
+**Fail triage at risk** defaults to 75. That value was picked by hand. It has been measured once, with the two small local models below, and the measurement did not support any threshold, so the default has not been recalibrated. It has not been measured with a hosted decision model.
 
 ### Method
 
