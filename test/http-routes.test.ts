@@ -127,4 +127,32 @@ test("http routes", async (ctx) => {
     globalThis.fetch = async (url) => { throw new Error(`unexpected fetch ${url}`); };
   }
   ctx.diagnostic("listmodels lists chat models from a typed key without saving it");
+
+  {
+    // a running review's transcript: what happened so far, then each update, then done
+    const { agentLog } = await import("../core/agent.ts");
+    const { activeReviews } = await import("../core/review.ts");
+    const url = "https://github.com/acme/api/pull/9";
+    const log = agentLog();
+    log.add({ type: "text", text: "Looking at " });
+    let finish = () => {};
+    const promise = new Promise<void>((r) => { finish = r; });
+    const running = { done: false, state: {}, log, promise } as unknown as Parameters<typeof activeReviews.set>[1];
+    activeReviews.set(url, running);
+    const res = await app.request(`/api/review-stream?pr=${encodeURIComponent(url)}&org=acme`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const text = new TextDecoder();
+    let seen = text.decode((await reader.read()).value);
+    log.append(0, "a.ts");
+    finish();
+    for (let part = await reader.read(); !part.done; part = await reader.read()) seen += text.decode(part.value);
+    activeReviews.delete(url);
+    assert.deepEqual(seen.split("\n\n").filter((e) => e.startsWith("data: {")).map((e) => JSON.parse(e.slice(6)) as unknown), [{ i: 0, entry: { type: "text", text: "Looking at " } }, { i: 0, delta: "a.ts" }]);
+    assert.match(seen, /event: done/);
+    assert.match(await (await app.request(`/api/review-stream?pr=${encodeURIComponent(url)}&org=acme`)).text(), /^event: done/, "nothing is running");
+    assert.notEqual((await app.request(`/api/review-stream?pr=${encodeURIComponent(url)}&org=other`)).status, 200, "another organization");
+  }
+  ctx.diagnostic("the review stream replays, follows and ends");
 });

@@ -291,7 +291,9 @@ export function gitFetchEnv(src: FetchSource, home: string, base: NodeJS.Process
 }
 const GIT = process.env.CODEOTTER_GIT || "git";
 const gitSafety = ["-c", "http.followRedirects=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"];
-async function checkout(src: FetchSource, sha: string, dir: string, home: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+// Fetches one commit into `dir` (an empty directory) without checking it out, and proves it is the commit asked for. Also
+// what the review agent reads files from (repo-files.ts).
+export async function fetchCommit(src: FetchSource, sha: string, dir: string, home: string, timeoutMs: number, signal?: AbortSignal): Promise<(args: string[]) => Promise<string>> {
   if (!/^https:\/\/\S+$/.test(src.url)) throw new Error("Refusing a non-HTTPS fetch URL");
   // credentials travel in the header only, never in the URL (git prints it and keeps it in FETCH_HEAD)
   if (/^https:\/\/[^/]*@/.test(src.url)) throw new Error("Refusing a fetch URL with credentials in it");
@@ -309,7 +311,11 @@ async function checkout(src: FetchSource, sha: string, dir: string, home: string
   await git(["fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", src.url, src.ref]);
   const got = (await git(["rev-parse", "FETCH_HEAD"])).trim();
   if (got.toLowerCase() !== sha.toLowerCase()) throw new Error(`The pull request moved: fetched ${got.slice(0, 7)}, reviewing ${sha.slice(0, 7)}`);
-  await git(["checkout", "-q", "--detach", sha]);
+  return git;
+}
+async function checkout(...args: Parameters<typeof fetchCommit>): Promise<void> {
+  const git = await fetchCommit(...args);
+  await git(["checkout", "-q", "--detach", args[1]]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

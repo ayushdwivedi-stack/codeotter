@@ -1,10 +1,10 @@
-// Model calls: System One (POST /v1/systemone) and language models (Anthropic Messages or OpenAI chat).
+// Which models are configured, token metering, and the one-shot calls: System One questions and single prompts (through pi.ts).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ENV_DEFAULTS, LOCAL, modelReady, PROVIDERS, S1_PROVIDERS } from "./providers.ts";
-import { ensureSidecar } from "./local-models.ts";
-import { refusesTemperature } from "./sampling.ts";
 import { store } from "./store.ts";
-import { guardedFetch } from "./outbound.ts";
+import { assertModel, classify, complete, withoutThinking } from "./pi.ts";
+import { hunkComments } from "./codereviewer.ts";
+import type { Usage as PiUsage } from "@earendil-works/pi-ai";
 import type { LocalModel } from "./local-models.ts";
 import type { ModelSetting } from "./store.ts";
 
@@ -53,11 +53,8 @@ export function s1ConfigFrom(saved: ModelSetting): S1Config {
   const baseUrl = saved.baseUrl || p.baseUrl;
   return { provider, model: saved.model || p.models[0] || "", baseUrl, apiKey, contextChars: Number(saved.contextChars) || undefined, enabled: provider === "custom" ? !!baseUrl : !!apiKey };
 }
-// Model calls carry an optional caller abort signal on the config (c.signal) next to their timeout.
-const withAbort = (signal: AbortSignal | undefined, ms: number): AbortSignal => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 export async function askSystemOne(state: S1State, questions: S1Questions, c: S1Config, onChunk?: (answers: S1Answers) => void): Promise<S1Answers> {
   if (!c.enabled) throw new Error(c.local ? `${c.local.label} is not downloaded: open Settings / Local models` : "No System One model configured: open Settings");
-  const base = c.local ? `http://127.0.0.1:${await ensureSidecar(c.local)}` : c.baseUrl.replace(/\/+$/, "");
   const max = onChunk ? Math.min(c.local?.maxQuestions || 2, 2) : c.local?.maxQuestions || 0;
   const keys = Object.keys(questions);
   if (max && keys.length > max) {
@@ -70,14 +67,7 @@ export async function askSystemOne(state: S1State, questions: S1Questions, c: S1
     }
     return answers;
   }
-  const res = await guardedFetch(`s1:${c.provider}`, S1_PROVIDERS[c.provider]?.label || c.provider, `${base}/v1/systemone`, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json", ...(c.apiKey ? { authorization: `Bearer ${c.apiKey}` } : {}) },
-    body: JSON.stringify({ model: c.model, state, questions }),
-    signal: withAbort(c.signal, c.local ? 300000 : 60000),
-  });
-  if (!res.ok) throw new Error(`${S1_PROVIDERS[c.provider]?.label || c.provider} ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const ans = ((await res.json()) as { answers?: S1Answers }).answers || {};
+  const ans = await classify(state, questions, c);
   onChunk?.(ans);
   return ans;
 }
@@ -105,84 +95,25 @@ const meter = new AsyncLocalStorage<Usage>();
 export const newUsage = (): Usage => ({ calls: 0, input: 0, output: 0, cost: null });
 export const metered = <T>(usage: Usage, fn: () => Promise<T>): Promise<T> => meter.run(usage, fn);
 const tokens = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
-// `u` is the response's usage object: untrusted, read field by field.
-function addUsage(u: unknown, inKeys: string[], outKey: string) {
+// `u` is Pi's usage object; a cost counts only when the provider billed it (Pi's own figure is a catalog price).
+export function addUsage(u: PiUsage): void {
   const m = meter.getStore();
   if (!m) return;
   m.calls++;
-  if (!u || typeof u !== "object") return;
-  const o = u as Record<string, unknown>;
-  m.input += inKeys.reduce((n, k) => n + tokens(o[k]), 0);
-  m.output += tokens(o[outKey]);
-  if (typeof o.cost === "number" && Number.isFinite(o.cost) && o.cost >= 0) m.cost = (m.cost || 0) + o.cost;
+  m.input += tokens(u.input) + tokens(u.cacheRead) + tokens(u.cacheWrite);
+  m.output += tokens(u.output);
+  if (u.cost.totalFromProvider) m.cost = (m.cost || 0) + u.cost.total;
 }
 
-// One prompt in, text out. Anthropic uses the Messages API; everyone else is OpenAI chat/completions.
-// <ask-model>
-// A server that does not answer makes fetch reject with the bare "fetch failed"; the reason is on its cause (on a dual-stack host only in
-// cause.errors). Name the address, the reason and the next step. Anything else (timeout, abort, URL error) passes through unchanged.
-// The new error has no cause: the web reply would append it, "(fetch failed)", to the text.
-function unreachable(e: unknown, label: string, base: string, provider: string): unknown {
-  if (!(e instanceof Error) || e.message !== "fetch failed") return e;
-  const cause = (typeof e.cause === "object" && e.cause ? e.cause : {}) as { code?: unknown; message?: unknown; errors?: unknown };
-  const nested = Array.isArray(cause.errors) ? (cause.errors as { code?: unknown }[]).find((x) => typeof x?.code === "string" && x.code) : undefined;
-  const code = typeof cause.code === "string" && cause.code ? cause.code : typeof nested?.code === "string" ? nested.code : "";
-  // undici's own errors, except its connect timeout, mean the server was reached (no answer in time, or it closed the connection): keep fetch's error.
-  if (code.startsWith("UND_ERR_") && code !== "UND_ERR_CONNECT_TIMEOUT") return e;
-  const why = code === "ECONNREFUSED" ? "connection refused" : code === "ENOTFOUND" || code === "EAI_AGAIN" ? "host not found" : code || (typeof cause.message === "string" && cause.message) || "no response";
-  const next = provider === "ollama" ? `Is Ollama running? Start it with "ollama serve", or check the address.` : /localhost|127\.0\.0\.1/.test(base) ? "Start the model server, or check the base URL." : "Check the base URL and the network connection.";
-  return new Error(`Cannot connect to ${label} at ${base}: ${why}. ${next}`);
-}
+// One prompt in, text out: every call that is not a review (self-check, PR tools, /fix, learned rules, the settings test).
 export async function askModel(prompt: string, c: LlmConfig): Promise<string> {
-  if (!c.model) throw new Error("No model configured: open Settings");
-  if (c.local && !c.enabled) throw new Error(`${c.local.label} is not downloaded: open Settings / Local models`);
-  if (!c.local && !c.apiKey && !PROVIDERS[c.provider]?.noKey && !/localhost|127\.0\.0\.1/.test(c.baseUrl)) throw new Error(`No API key for ${PROVIDERS[c.provider]?.label || c.provider}: open Settings`);
-  const base = c.local ? `http://127.0.0.1:${await ensureSidecar(c.local)}/v1` : c.baseUrl.replace(/\/+$/, "");
-  const send = async (url: string, init: RequestInit): Promise<Response> => {
-    try { return await guardedFetch(`llm:${c.provider}`, c.local?.label || PROVIDERS[c.provider]?.label || c.provider, url, init); } catch (e) { throw unreachable(e, c.local?.label || PROVIDERS[c.provider]?.label || c.provider, base, c.provider); }
-  };
   if (c.api === "codereviewer") {
-    // No chat endpoint: the test sends one hunk through /v1/review and reports the comment.
-    const res = await send(`${base}/review`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hunks: [{ file: "src/math.js", diff: [" function add(a, b) {", "-  return a + b;", "+  return a - b;", " }", ""].join("\n") }] }), signal: AbortSignal.timeout(300000) });
-    if (!res.ok) throw new Error(`CodeReviewer ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    const { comments } = (await res.json()) as { comments?: { comment?: unknown }[] };
-    return `OK: ${String(comments?.[0]?.comment || "").trim() || "(no comment)"}`;
+    // It cannot chat: the settings test sends one hunk and reports the comment.
+    assertModel(c);
+    const [comment] = await hunkComments([{ file: "src/math.js", diff: [" function add(a, b) {", "-  return a + b;", "+  return a - b;", " }", ""].join("\n") }], c);
+    return `OK: ${comment || "(no comment)"}`;
   }
-  if (c.api === "anthropic") {
-    const res = await send(`${base}/v1/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": c.apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: c.model, max_tokens: 16000, ...(/^claude-(opus|sonnet|fable)-5/.test(c.model) ? { output_config: { effort: "high" } } : {}), messages: [{ role: "user", content: prompt }] }),
-      signal: withAbort(c.signal, 600000),
-    });
-    if (!res.ok) throw new Error(`Anthropic ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    const msg = (await res.json()) as { stop_reason?: string; stop_details?: { category?: string }; content?: unknown; usage?: unknown };
-    addUsage(msg.usage, ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"], "output_tokens");
-    if (msg.stop_reason === "refusal") throw new Error(`Anthropic declined the request (${msg.stop_details?.category || "refusal"})`);
-    if (msg.stop_reason === "max_tokens") throw new Error("Anthropic response was cut off at max_tokens: the review is incomplete");
-    if (!Array.isArray(msg.content)) throw new Error(`Anthropic returned no content: ${JSON.stringify(msg).slice(0, 300)}`);
-    return (msg.content as { type?: string; text?: string }[]).filter((b) => b.type === "text").map((b) => b.text).join("");
-  }
-  // Claude 4 and later ids get the 16000-token output budget the Messages route uses. Claude 5, OpenAI GPT-5 and later, and o-series ids
-  // refuse sampling parameters (HTTP 400), so refusesTemperature() ids get no temperature. Claude 3.x ids put the version first
-  // (claude-3-5-sonnet), so they match neither test and keep the body they had.
-  const claude4Plus = /(^|\/)claude-(opus|sonnet|haiku|fable)-\d/.test(c.model);
-  const res = await send(`${base}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(c.apiKey ? { authorization: `Bearer ${c.apiKey}` } : {}) },
-    body: JSON.stringify({ model: c.model, ...(claude4Plus ? { max_tokens: 16000 } : {}), ...(refusesTemperature(c.model) ? {} : { temperature: c.temperature ?? 0.2 }), messages: [{ role: "user", content: prompt }] }),
-    // A model server on this machine (Ollama on a laptop or a CI runner) runs on the CPU like the bundled local models, so a long
-    // diff can take minutes: give it their 900 s. Node's fetch still stops waiting for the response headers after 300 s (undici's
-    // headersTimeout), so in practice such a call gets 5 minutes. A remote endpoint keeps 180 s.
-    signal: withAbort(c.signal, c.local || /localhost|127\.0\.0\.1/.test(c.baseUrl) ? 900000 : 180000),
-  });
-  if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  // Proxies and some local servers answer 200 with {error} or an empty choices list; show that instead of a TypeError.
-  const body = (await res.json().catch(() => null)) as { choices?: { message?: { content?: unknown } }[]; error?: { message?: string } | string; usage?: unknown } | null;
-  addUsage(body?.usage, ["prompt_tokens"], "completion_tokens");
-  const text = body?.choices?.[0]?.message?.content;
-  if (typeof text !== "string") throw new Error(`LLM returned no text: ${(body?.error && typeof body.error === "object" ? body.error.message : undefined) || body?.error || JSON.stringify(body ?? "").slice(0, 300)}`);
-  return text.replace(/<think>[\s\S]*?<\/think>/g, "");
+  const m = await complete(prompt, c);
+  addUsage(m.usage);
+  return withoutThinking(m.content.map((b) => (b.type === "text" ? b.text : "")).join(""));
 }
-
-// </ask-model>

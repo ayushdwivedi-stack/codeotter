@@ -81,7 +81,8 @@ test("openai-compatible request shape", async (ctx) => {
       if (!run.bodies.length) problems.push(`${model} (${label}): no request reached the endpoint`);
       for (const b of run.bodies) {
         const keys = Object.keys(b).sort().join();
-        const want = ["messages", "model", ...(maxTokens === undefined ? [] : ["max_tokens"]), ...(temperature === undefined ? [] : ["temperature"])].sort().join();
+        // every request is streamed; the review pass offers the agent its tools
+        const want = ["messages", "model", "stream", "stream_options", ...(label === "self-check pass" ? [] : ["tools"]), ...(maxTokens === undefined ? [] : ["max_tokens"]), ...(temperature === undefined ? [] : ["temperature"])].sort().join();
         if (b.model !== model || b.max_tokens !== maxTokens || b.temperature !== temperature || keys !== want) {
           problems.push(`${model} (${label}): sent max_tokens=${b.max_tokens} temperature=${b.temperature} keys=${keys}; expected max_tokens=${maxTokens} temperature=${temperature} keys=${want}`);
         }

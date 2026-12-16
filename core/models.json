@@ -126,6 +126,7 @@
       "modelId": "qwen2.5-coder-1.5b-instruct",
       "contextTokens": 16384,
       "contextChars": 40000,
+      "readsFiles": false,
       "license": "Apache-2.0",
       "notes": "Small code model, Q4_K_M. Runs on CPU; short findings, plain walkthroughs."
     },

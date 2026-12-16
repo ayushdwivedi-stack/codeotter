@@ -15,7 +15,7 @@ import type { Guide } from "./context.ts";
 import { blastRadius } from "./diff.ts";
 import { reviewConfig } from "./context.ts";
 import { judge, scoreWithSystemOne } from "./engines.ts";
-import { startOrPollReview } from "./review.ts";
+import { startOrPollReview, withoutTranscript } from "./review.ts";
 import { redeliverGitHubFailures, syncForwarders } from "./queue.ts";
 import { repoOf } from "./views.ts";
 import { AZURE_ORG_RE } from "./settings-pages.ts";
@@ -86,7 +86,7 @@ export async function repositoryBoard(org = "") {
   return {
     repos: rs, model: `${c.provider}/${c.model}`, store: PB_URL ? "pocketbase" : "files",
     forgeUrls: Object.fromEntries(Object.entries(FORGES).map(([id, f]) => [id, f.url])),
-    reviewed: org ? (await store.all()).filter(r => repoOf(r.pr).startsWith(`${org}/`)) : [],
+    reviewed: org ? (await store.all()).filter(r => repoOf(r.pr).startsWith(`${org}/`)).map(withoutTranscript) : [],
     open: (await Promise.all(scoped.map((r) => openPrs(r)))).flat(),
   };
 }

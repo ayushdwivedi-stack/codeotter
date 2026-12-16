@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { serverBlocks } from "./helpers/server-blocks.ts";
 import { makeForge, type ForgeConfig } from "../core/forges.ts";
-import { refusesTemperature } from "../core/sampling.ts";
+import { PROVIDERS } from "../core/providers.ts";
+import type { LlmConfig } from "../core/models.ts";
+import { anthropicStream, openAiStream } from "./helpers/llm-stream.ts";
 
 type PrRef = { repo: string; number: number; selfHosted: boolean };
 type RepoIds = { OWNER_RE: RegExp; REPO_RE: RegExp; parsePrUrl: (value: unknown) => PrRef | null; validPrUrl: (value: string) => boolean; cleanRepo: (value: string, org?: string) => string; prUrlFor: (repo: string, n: number) => string };
@@ -16,7 +18,6 @@ type Scope = { requestOrg: (org?: string) => string; checkRepoScope: (repo: stri
 type GateResult = { ok: boolean; refusal?: { error: string; login: boolean }; user?: { role: string } };
 type Roles = { gate: (token?: string, access?: string) => Promise<GateResult>; allowed: (role: string, access: string) => boolean; effectiveRole: (user: unknown) => Promise<string>; currentUser: (token: string) => Promise<unknown> };
 type Account = { id: string; role: string; email?: string };
-type Reply = { ok: boolean; status: number; json: () => Promise<unknown>; text: () => Promise<string> };
 type AskModel = (prompt: string, c: Record<string, unknown>) => Promise<string>;
 type StoredReview = { pr: { url: string; number: number; title: string }; review: unknown; blast: unknown; at: string };
 type FileStore = { init(): Promise<void>; put(r: StoredReview): Promise<void>; all(): Promise<StoredReview[]>; get(url: string): Promise<StoredReview | null>; setSetting(key: string, value: unknown): Promise<void>; getSetting(key: string): Promise<unknown> };
@@ -200,36 +201,39 @@ ctx.diagnostic("owner may do everything, admin everything but owner pages, nobod
 ctx.diagnostic("gate: bootstrap owner, 403 with login flag once an account exists, first sign-in is owner, recovery mode");
 
 // Provider error mapping: a 200 with no text, an {error} body or a non-JSON body must name the problem, not throw a TypeError.
-const loadAsk = (reply: Reply): AskModel => {
-  const fetch = async () => reply;
-  const PROVIDERS = { openai: { label: "OpenAI" }, local_x: { noKey: true } };
-  const guardedFetch = () => fetch();
-  return new Function("fetch", "guardedFetch", "PROVIDERS", "ensureSidecar", "withAbort", "addUsage", "refusesTemperature", `${serverBlocks("ask-model")}; return askModel;`)(fetch, guardedFetch, PROVIDERS, async () => 1, () => undefined, () => {}, refusesTemperature) as AskModel;
+// The real askModel with fetch stubbed; the provider's circuit breaker is reset between calls.
+const askHome = mkdtempSync(join(tmpdir(), "codeotter-ask-"));
+process.env.CODEOTTER_HOME = askHome;
+const { askModel } = await import("../core/models.ts");
+const { resetOutbound } = await import("../core/outbound.ts");
+const realFetch = globalThis.fetch;
+const asked = (fetch: () => Promise<Response>): AskModel => async (prompt, config) => {
+  resetOutbound();
+  globalThis.fetch = fetch;
+  try { return await askModel(prompt, config as unknown as LlmConfig); } finally { globalThis.fetch = realFetch; }
 };
-const jsonReply = (body: unknown, status = 200): Reply => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+const loadAsk = (reply: () => Response): AskModel => asked(async () => reply());
+const jsonReply = (body: unknown, status = 200) => () => Response.json(body, { status });
 const c = { provider: "openai", model: "gpt", apiKey: "k", baseUrl: "https://api.example.com/v1/" };
 assert.equal(await loadAsk(jsonReply({ choices: [{ message: { content: "<think>hmm</think>fine" } }] }))("p", c), "fine");
+assert.equal(await loadAsk(() => openAiStream(["fi", "ne"]))("p", c), "fine");
 await assert.rejects(loadAsk(jsonReply({ choices: [] }))("p", c), /LLM returned no text/);
 await assert.rejects(loadAsk(jsonReply({ error: { message: "model overloaded" } }))("p", c), /LLM returned no text: model overloaded/);
-await assert.rejects(loadAsk({ ok: true, status: 200, json: async () => { throw new SyntaxError("bad json"); }, text: async () => "<html>" })("p", c), /LLM returned no text/);
+await assert.rejects(loadAsk(() => new Response("<html>"))("p", c), /LLM returned no text/);
 await assert.rejects(loadAsk(jsonReply({ error: "rate limited" }, 429))("p", c), /LLM 429: .*rate limited/);
 await assert.rejects(loadAsk(jsonReply({}))("p", { ...c, apiKey: "" }), /No API key for OpenAI/);
 await assert.rejects(loadAsk(jsonReply({}))("p", { ...c, model: "" }), /No model configured/);
 const anthropic = { provider: "anthropic", api: "anthropic", model: "claude", apiKey: "k", baseUrl: "https://api.anthropic.com" };
-assert.equal(await loadAsk(jsonReply({ content: [{ type: "text", text: "ok" }] }))("p", anthropic), "ok");
-await assert.rejects(loadAsk(jsonReply({ stop_reason: "refusal" }))("p", anthropic), /declined/);
-await assert.rejects(loadAsk(jsonReply({ type: "error", error: { message: "x" } }))("p", anthropic), /Anthropic returned no content/);
+assert.equal(await loadAsk(() => anthropicStream("ok"))("p", anthropic), "ok");
+await assert.rejects(loadAsk(() => anthropicStream("", undefined, "refusal"))("p", anthropic), /refus|declined/i);
+await assert.rejects(loadAsk(() => anthropicStream(""))("p", anthropic), /Anthropic returned no text/);
 
 // A server that does not answer: fetch rejects with the bare "fetch failed" and the reason on its cause. The error names the provider,
 // the address, the reason and the next step, and has no cause of its own (the web reply would append it). Other rejections pass through.
-const loadAskFetch = (fetch: () => Promise<Reply>): AskModel => {
-  const PROVIDERS = { openai: { label: "OpenAI" }, ollama: { label: "Ollama (local)", noKey: true } };
-  const guardedFetch = () => fetch();
-  return new Function("fetch", "guardedFetch", "PROVIDERS", "ensureSidecar", "withAbort", "addUsage", "refusesTemperature", `${serverBlocks("ask-model")}; return askModel;`)(fetch, guardedFetch, PROVIDERS, async () => 1, () => undefined, () => {}, refusesTemperature) as AskModel;
-};
+const loadAskFetch = asked;
 const systemError = (code: string, message: string) => Object.assign(new Error(message), { code });
-const fetchFailed = (cause?: unknown) => async (): Promise<Reply> => { throw new TypeError("fetch failed", cause === undefined ? undefined : { cause }); };
-const messageOf = (fetch: () => Promise<Reply>, config: Record<string, unknown>) =>
+const fetchFailed = (cause?: unknown) => async (): Promise<Response> => { throw new TypeError("fetch failed", cause === undefined ? undefined : { cause }); };
+const messageOf = (fetch: () => Promise<Response>, config: Record<string, unknown>) =>
   loadAskFetch(fetch)("p", config).then(() => assert.fail("askModel resolved: expected a rejection"), (e: unknown) => {
     assert.ok(e instanceof Error);
     assert.equal(e.cause, undefined, "the mapped error has no cause");
@@ -243,32 +247,31 @@ assert.equal(await messageOf(refused, ollama), 'Cannot connect to Ollama (local)
 const dualStack = new AggregateError([systemError("ECONNREFUSED", "connect ECONNREFUSED ::1:11434"), systemError("ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:11434")]);
 assert.match(await messageOf(fetchFailed(dualStack), ollama), /^Cannot connect to Ollama \(local\) at http:\/\/localhost:11434\/v1: connection refused\. Is Ollama running\?/);
 // U3: an unknown host, with the trailing slash of the saved base URL removed
-assert.equal(await messageOf(fetchFailed(systemError("ENOTFOUND", "getaddrinfo ENOTFOUND api.example.com")), c), "Cannot connect to OpenAI at https://api.example.com/v1: host not found. Check the base URL and the network connection.");
-// U4: the Messages route; a provider with no label in PROVIDERS is named by its id
-assert.equal(await messageOf(refused, anthropic), "Cannot connect to anthropic at https://api.anthropic.com: connection refused. Check the base URL and the network connection.");
+assert.equal(await messageOf(fetchFailed(systemError("ENOTFOUND", "getaddrinfo ENOTFOUND api.example.com")), c), "Cannot connect to OpenAI (ChatGPT) at https://api.example.com/v1: host not found. Check the base URL and the network connection.");
+// U4: the Messages route
+assert.equal(await messageOf(refused, anthropic), "Cannot connect to Anthropic at https://api.anthropic.com: connection refused. Check the base URL and the network connection.");
 // U5: a timeout and a URL error are not "fetch failed": the same error object comes out
 for (const thrown of [new DOMException("The operation was aborted due to timeout", "TimeoutError"), new TypeError("Failed to parse URL from x")]) {
   await assert.rejects(loadAskFetch(async () => { throw thrown; })("p", c), (e: unknown) => { assert.equal(e, thrown); return true; });
 }
 // U6: a custom endpoint on this machine
-assert.equal(await messageOf(refused, { provider: "custom", model: "m", apiKey: "", baseUrl: "http://127.0.0.1:1234/v1" }), "Cannot connect to custom at http://127.0.0.1:1234/v1: connection refused. Start the model server, or check the base URL.");
+assert.equal(await messageOf(refused, { provider: "custom", model: "m", apiKey: "", baseUrl: "http://127.0.0.1:1234/v1" }), `Cannot connect to ${PROVIDERS.custom.label} at http://127.0.0.1:1234/v1: connection refused. Start the model server, or check the base URL.`);
 // U7: the other reasons: another code is shown as it is, then the cause's message, then "no response"
 for (const [cause, why] of [
   [systemError("EAI_AGAIN", "getaddrinfo EAI_AGAIN api.example.com"), "host not found"],
   [systemError("ETIMEDOUT", "connect ETIMEDOUT"), "ETIMEDOUT"],
   [new Error("bad port"), "bad port"],
   [undefined, "no response"],
-] as const) assert.equal(await messageOf(fetchFailed(cause), c), `Cannot connect to OpenAI at https://api.example.com/v1: ${why}. Check the base URL and the network connection.`);
-// U8: the CodeReviewer route goes through the same mapping
-assert.match(await messageOf(refused, { ...c, api: "codereviewer", baseUrl: "http://127.0.0.1:9000/v1" }), /^Cannot connect to OpenAI at http:\/\/127\.0\.0\.1:9000\/v1: connection refused\. Start the model server/);
+] as const) assert.equal(await messageOf(fetchFailed(cause), c), `Cannot connect to OpenAI (ChatGPT) at https://api.example.com/v1: ${why}. Check the base URL and the network connection.`);
 // U9: the server was reached but did not answer in time (undici's 300 s headers timeout) or closed the connection: the same error object comes out.
 // undici's connect timeout is still a connection failure.
 for (const code of ["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET"]) {
   const thrown = new TypeError("fetch failed", { cause: systemError(code, code) });
   await assert.rejects(loadAskFetch(async () => { throw thrown; })("p", c), (e: unknown) => { assert.equal(e, thrown); return true; });
 }
-assert.equal(await messageOf(fetchFailed(systemError("UND_ERR_CONNECT_TIMEOUT", "Connect Timeout Error")), c), "Cannot connect to OpenAI at https://api.example.com/v1: UND_ERR_CONNECT_TIMEOUT. Check the base URL and the network connection.");
-ctx.diagnostic("a server that does not answer: the error names the provider, the address, the reason and the next step on all three request routes; timeouts and URL errors pass through unchanged");
+assert.equal(await messageOf(fetchFailed(systemError("UND_ERR_CONNECT_TIMEOUT", "Connect Timeout Error")), c), "Cannot connect to OpenAI (ChatGPT) at https://api.example.com/v1: UND_ERR_CONNECT_TIMEOUT. Check the base URL and the network connection.");
+ctx.diagnostic("a server that does not answer: the error names the provider, the address, the reason and the next step on both request routes; timeouts and URL errors pass through unchanged");
+rmSync(askHome, { recursive: true, force: true });
 ctx.diagnostic("provider answers without text are reported with the provider's message, never as a TypeError");
 
 // File store: atomic writes and unreadable score files are skipped rather than taking the board down.

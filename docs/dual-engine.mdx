@@ -29,6 +29,23 @@ Writes the human-readable review:
 
 [Use your own API key (BYOK)](/docs/byok-config) for a hosted model, or run a [local model](/docs/local-gguf-sidecar).
 
+### The review agent
+
+The language model works as an agent, run by the open source [Pi](https://github.com/earendil-works/pi) libraries. It starts from the diff and its context, opens what else it needs, and hands in the review:
+
+| Tool | What it does |
+| :--- | :--- |
+| `read` | Lines of a file at the reviewed commit |
+| `grep` | Search the reviewed commit |
+| `list` | List a directory |
+| `submit_review` | Hand in the review, which ends the run |
+
+There is no shell, no write access and no network tool, and nothing from the pull request is executed. CodeOtter fetches the pull request head over HTTPS into a temporary directory, checks that it is the reviewed commit and removes it afterwards. Files your [path filters](/docs/repo-rules) exclude cannot be opened.
+
+The agent reviews the diff alone, and the transcript says so, when the head cannot be fetched (for example from a git server on plain HTTP). The CLI and the GitHub Action also review the diff alone.
+
+Every language model takes this path, hosted or local. A run stops after 24 steps (8 for a local model) or 45 minutes. A run that ends without handing in a review fails, and nothing is posted.
+
 ## Decision model
 
 The app labels this engine **System One**. It is a small model that answers fixed questions instead of writing text. It evaluates structured rubrics and merge-policy criteria in one fast pass (`POST /v1/systemone`):

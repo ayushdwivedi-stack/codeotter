@@ -186,7 +186,7 @@ Full guides: **[Quickstart](https://docs.codeotter.io/docs/quickstart?utm_source
 
 ### Review Dashboard
 
-Six 0–100 score gauges beside the streaming review, a blast-radius diagram and severity-ranked findings. Re-run scores or the review on its own with one click.
+Six 0–100 score gauges beside the live review agent, a blast-radius diagram and severity-ranked findings. Re-run scores or the review on its own with one click.
 
 [Review dashboard →](https://docs.codeotter.io/docs/review-features?utm_source=github&utm_medium=readme)
 

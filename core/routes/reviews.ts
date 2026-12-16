@@ -3,6 +3,7 @@
 // to the active organization and to the repositories the viewer may see.
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { streamSSE } from "hono/streaming";
 import { availableUpdate, FORGES, OWNER_RE } from "../config.ts";
 import { PB_URL, store } from "../store.ts";
 import { openPrs, parsePrUrl, validPrUrl } from "../git.ts";
@@ -11,7 +12,7 @@ import { getRepoLearnings, setRepoLearnings } from "../context.ts";
 import { deriveSuggestionFromDetail } from "../engines.ts";
 import type { Severity } from "../engines.ts";
 import type { InlineTarget } from "../review.ts";
-import { activeReviews, postInlineSuggestionsOnPr, resolvePr, score, startOrPollReview, triagePr } from "../review.ts";
+import { activeReviews, withoutTranscript, postInlineSuggestionsOnPr, resolvePr, score, startOrPollReview, triagePr } from "../review.ts";
 import { PR_TOOLS, runPrTool } from "../pr-tools.ts";
 import { fixStacked, reviewPrompts } from "../fix.ts";
 import type { ReviewRecord } from "../review.ts";
@@ -21,7 +22,9 @@ import { analyticsData, periodOf, recordOutcome } from "../analytics.ts";
 import { settingsPages } from "../settings-pages.ts";
 import { assertRepo, checkRepoScope, requestOrg, seesAll, visibleRepos } from "../access.ts";
 import { audit, orgOfRepo } from "../audit.ts";
-import { forViewer } from "../related.ts";
+import { forViewer, seesRelated } from "../related.ts";
+import { entryFor, updateFor } from "../agent.ts";
+import type { AgentUpdate } from "../agent.ts";
 import type { Viewer } from "../access.ts";
 import { gate, jsonBody } from "./middleware.ts";
 import type { Env } from "./middleware.ts";
@@ -50,7 +53,7 @@ reviews.get("/reviews", review, async (c) => {
   const scoped = rs.filter((r) => !org || r.startsWith(`${org}/`));
   const onboardingComplete = (await store.getSetting("onboardingComplete")) === true;
   const onboardingNeeded = seesAll(g) && !onboardingComplete && rs.length === 0;
-  const reviewed = (await store.all()).filter((r) => (!org || repoOf(r.pr).startsWith(`${org}/`)) && (seesAll(g) || rs.includes(repoOf(r.pr))));
+  const reviewed = (await store.all()).filter((r) => (!org || repoOf(r.pr).startsWith(`${org}/`)) && (seesAll(g) || rs.includes(repoOf(r.pr)))).map(withoutTranscript);
   const open = (await Promise.all(scoped.map((r) => openPrs(r)))).flat();
   // the sidebar's alert: open pull requests overdue or at risk against the review SLA
   const sla = slaCounts(open, await queueInputs([]));
@@ -250,3 +253,31 @@ export async function scoreResult(c: Context<Env>) {
   return c.req.path === "/api/score" ? c.json(await withPrompts(result)) : c.html(renderScore(await shownTo(g, result)));
 }
 reviews.get("/score", review, scoreResult);
+
+// The review agent's transcript while a review runs, as server-sent events: every entry so far, then each update (agent.ts
+// AgentUpdate), then "done". No review running: "done" at once, the stored review has the transcript.
+reviews.get("/review-stream", review, async (c) => {
+  const { urlGuess } = await resolvePr(c.req.query("pr"), c.req.query("repo") || "");
+  const repo = parsed(urlGuess).repo;
+  checkRepoScope(repo, requestOrg(c.req.query("org")));
+  const g = c.get("viewer");
+  await assertRepo(g, repo);
+  const visible = seesAll(g) ? null : await visibleRepos(g);
+  const active = activeReviews.get(urlGuess);
+  c.header("x-accel-buffering", "no"); // nginx would hold the events back
+  return streamSSE(c, async (stream) => {
+    let unfollow = () => {};
+    stream.onAbort(() => unfollow());
+    if (active && !active.done) {
+      const all = () => seesRelated(active.state.outsideDiffImpact, visible);
+      const send = (u: AgentUpdate | null) => { if (u) void stream.writeSSE({ data: JSON.stringify(u) }); };
+      active.log.entries.forEach((entry, i) => send({ i, entry: entryFor(entry, all()) }));
+      unfollow = active.log.follow((u) => send(updateFor(u, all())));
+      const alive = setInterval(() => { void stream.writeSSE({ event: "ping", data: "" }); }, 20000);
+      await Promise.race([active.promise?.catch(() => {}), new Promise<void>((end) => stream.onAbort(end))]);
+      clearInterval(alive);
+      unfollow();
+    }
+    await stream.writeSSE({ event: "done", data: "" });
+  });
+});

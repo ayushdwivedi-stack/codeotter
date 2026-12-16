@@ -1,3 +1,4 @@
+import type { AgentEntry } from "@/components/agent-transcript";
 export type PrFile = { path: string; additions: number; deletions: number };
 export type Pr = {
   number: number;
@@ -52,7 +53,6 @@ export type Review = {
     scores: { quality: number; correctness_risk: number; test_coverage: number; readability: number; pr_hygiene: number };
     findings: Finding[];
     walkthrough: { file: string; change: string }[];
-    rawOutput?: string;
   };
   model: string;
   guide?: string | null;
@@ -86,6 +86,7 @@ export type Review = {
     steps: { step: "setup" | "test"; exitCode: number | null; ms: number; network: boolean; timedOut: boolean }[];
     exitCode: number | null; failedTests: string[]; output: string; truncated: boolean; ms: number; error?: string;
   };
+  transcript?: AgentEntry[]; // the review agent's run; absent on lists and on reviews from before 0.13
   at: string;
 };
 export type User = { id: string; name: string; email: string; role: string; avatar: string };

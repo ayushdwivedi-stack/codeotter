@@ -11,6 +11,10 @@ import { acceptedSuggestions, blastRadius, dynamicContextFiles, extendDiffContex
 import { relatedImpact, usableRelated } from "./related.ts";
 import { addRepoAccepted, extractHeadSha, fetchGitHistory, fetchLinkedIssues, getRepoAccepted, getRepoLearnings, effectiveRules, headFileTexts, headRulesRef, prGuide, postable, REVIEW_DEFAULTS, reviewConfig, shaMatch } from "./context.ts";
 import { confirmFixedFindings, deriveSuggestionFromDetail, judge, S1_SCORES, scoreTriage, scoreWithSystemOne, verifyFindingsWithSystemOne } from "./engines.ts";
+import { agentLog, readsFiles } from "./agent.ts";
+import type { AgentEntry, AgentLog } from "./agent.ts";
+import { fetchRepoFiles } from "./repo-files.ts";
+import type { RepoFiles } from "./repo-files.ts";
 import { formatReviewComment, formatScoresComment } from "./comments.ts";
 import { findingPrompt, hunkAt, promptDetails } from "./fix.ts";
 import { repoOf } from "./views.ts";
@@ -33,7 +37,6 @@ export interface ReviewBody {
   scores: Scores;
   findings: Finding[];
   walkthrough: WalkthroughItem[];
-  rawOutput?: string;
 }
 export interface IncrementalInfo { prevSha: string; headSha: string; newCommits: IncrementalCommit[]; resolvedFindings: Finding[]; }
 export interface ReviewPending { scores: boolean; readyScores: Partial<Record<ScoreKey, number>>; gates: boolean; narrative: boolean; }
@@ -61,8 +64,11 @@ export interface ReviewRecord {
   analyzers?: AnalyzerRun[];
   overrides?: CheckOverride[]; // /override on failing custom checks, for the head commit they were given on (merge-checks.ts)
   sandbox?: SandboxRun;
+  transcript?: AgentEntry[]; // what the review agent wrote and did (agent.ts); streamed by /api/review-stream while it runs
 }
-export interface ActiveReview { state: ReviewRecord; error: string | null; promise: Promise<ReviewRecord> | null; done: boolean; }
+// Lists of reviews carry no transcripts: they are the bulk of a record and only the review page shows one.
+export const withoutTranscript = <R extends { transcript?: AgentEntry[] }>({ transcript: _t, ...r }: R): Omit<R, "transcript"> => r;
+export interface ActiveReview { state: ReviewRecord; log: AgentLog; error: string | null; promise: Promise<ReviewRecord> | null; done: boolean; }
 export interface TriageConfig { auto: boolean; stopAt: number; }
 interface TriageBase { url: string; repo: string; number: number; title: string; headSha: string; at: string; }
 export interface TriageResult extends TriageBase { risk: number; blast: number; verdict: "attention" | "ok"; stopAt: number; model: string; seconds: number; }
@@ -229,6 +235,7 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
     pr,
     ...(initialHeadSha ? { headSha: initialHeadSha } : {}),
     ...(cached?.incremental ? { incremental: cached.incremental } : {}),
+    ...(!runLlm && cached?.transcript ? { transcript: cached.transcript } : {}),
     blast: { ...blast },
     review: {
       summary: !runLlm ? (prevReview.summary || "") : "",
@@ -236,7 +243,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       scores: initialScores,
       findings: !runLlm ? (prevReview.findings || []) : [],
       walkthrough: !runLlm ? (prevReview.walkthrough || []) : [],
-      rawOutput: !runLlm ? (prevReview.rawOutput || "") : "",
     },
     gates: !runScores && cached?.gates ? [...cached.gates] : [],
     engines,
@@ -254,13 +260,14 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       narrative: runLlm && !!llmReady,
     },
   };
-  const entry: ActiveReview = { state: live, error: null, promise: null, done: false };
+  const entry: ActiveReview = { log: agentLog(), state: live, error: null, promise: null, done: false };
   activeReviews.set(pr.url, entry);
 
   // Analytics: wall time and the language model's token usage of this run (models.ts counts the calls made inside).
   const started = Date.now();
   const usage = newUsage();
   entry.promise = metered(usage, async () => {
+    let closeFiles = () => {};
     try {
       // Refresh PR metadata in background if we started from cached.pr
       if (cached?.pr) live.pr = JSON.parse(await readPr(urlGuess, spec));
@@ -311,6 +318,14 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
             }).then((r) => (live.sandbox = r));
           })()
         : Promise.resolve(null);
+
+      // The reviewed commit for the agent's read, grep and list, fetched next to the other context. Without it (no git, no
+      // access) the agent reviews from the diff and the transcript says why.
+      const sha = String(live.pr.headRefOid || "");
+      const filesTask: Promise<{ files: RepoFiles | null; note: string }> = (runLlm || (runScores && !s1.enabled)) && llmReady && readsFiles(c)
+        ? prFetchSource(live.pr).then((src) => fetchRepoFiles(src, sha, rc)).then((files) => ({ files, note: "" }), (e: Error) => ({ files: null, note: `Repository files unavailable: ${e.message}` }))
+        : Promise.resolve({ files: null, note: "" });
+      closeFiles = () => { void filesTask.then(({ files }) => files?.close()); };
 
       const outsideImpact = await sliceOutsideDiffImpact(repoOf(live.pr), diff, (live.pr.files || []).map((f) => f.path));
       // Related repositories (Repository settings): usages of the changed exported symbols, never failing the review
@@ -440,11 +455,11 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
 
       const needLlmForScores = runScores && !s1.enabled;
       const llmTask = (runLlm || needLlmForScores) && llmReady
-        ? Promise.all([analysisTask, sandboxTask]).then(([analysis, sandbox]) => { if (analysis) live.analyzers = analysis.runs; return judge(live.pr, diff, c, rc, guide, !s1.enabled, gitHistory, (partial) => {
+        ? Promise.all([analysisTask, sandboxTask, filesTask]).then(([analysis, sandbox, { files, note }]) => { if (analysis) live.analyzers = analysis.runs; return judge(live.pr, diff, c, rc, guide, !s1.enabled, gitHistory, (partial) => {
             if (runLlm) {
               live.review = { ...live.review, ...partial, scores: live.review.scores };
             }
-          }, linkedIssues, learnings, incrementalCtx, outsideImpact, acceptedFixes, s1.enabled ? [] : checks, analysis?.results || [], sandbox).then((j) => redactDeep(j, analysis?.secrets || [])); }).then(({ blastRadius: llmBlast, checks: llmChecks, ...nav }): Judgement => {
+          }, linkedIssues, learnings, incrementalCtx, outsideImpact, acceptedFixes, s1.enabled ? [] : checks, analysis?.results || [], sandbox, { files, note, log: entry.log, secrets: analysis?.secrets || [] }).then((j) => redactDeep(j, analysis?.secrets || [])); }).then(({ blastRadius: llmBlast, checks: llmChecks, ...nav }): Judgement => {
             if (llmChecks) {
               live.gates = llmChecks;
               live.pending.gates = false;
@@ -539,6 +554,7 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
         at: new Date().toISOString(),
         ...(live.analyzers ? { analyzers: live.analyzers } : !runLlm && cached?.analyzers ? { analyzers: cached.analyzers } : {}),
         ...(live.sandbox ? { sandbox: live.sandbox } : !sbx && cached?.sandbox ? { sandbox: cached.sandbox } : {}),
+        ...(entry.log.entries.length ? { transcript: [...entry.log.entries] } : !runLlm && cached?.transcript ? { transcript: cached.transcript } : {}),
       };
       // overrides given (possibly while this run was going) on the commit this result reviewed
       const overrides = keptOverrides(((await store.get(live.pr.url)) as ReviewRecord | null)?.overrides, live.pr.headRefOid || "");
@@ -585,6 +601,8 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       // The next poll reports the error; without a poller the entry (and its live state) would stay in memory for good.
       setTimeout(() => { if (activeReviews.get(live.pr.url) === entry) activeReviews.delete(live.pr.url); }, 120000).unref?.();
       throw e;
+    } finally {
+      closeFiles();
     }
   });
   // Async polling reads entry.error on the next request; keep background failures handled.

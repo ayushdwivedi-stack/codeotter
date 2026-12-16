@@ -18,6 +18,7 @@ Review PRs with every model on your own machine, even on an airplane or in an ai
 A runtime (also called a sidecar) is a small program that runs a model next to CodeOtter. CodeOtter starts the one that matches the model kind declared in `models.json`. None of them run unless a review needs them.
 
 - **`llama-server` (language model)**: the `llama.cpp` server. It runs models stored as GGUF, a common file format for local models, over an OpenAI-shaped HTTP endpoint. Used for summaries, file walkthroughs and structured findings.
+  It runs the same [review agent](/docs/dual-engine#the-review-agent) as a hosted model. Qwen2.5-Coder 1.5B is too small to use the file tools well, so it reviews the diff alone; expect short, shallow reviews from it.
 - **`ggmlc laya` (decision model)**: speaks `POST /v1/systemone`, the same rubric endpoint as a hosted decision model. Requests are chunked to `maxQuestions: 8` and the diff is sized to `contextChars` for predictable latency. Returns the six gauges and nine gates without an LLM call.
 - **Microsoft CodeReviewer (hunk comments)**: a Python venv runtime (`runtimes/codereviewer/serve.py`) for per-hunk review comments. Each comment is checked by the decision model, and only those it judges, with at least 0.7 confidence, to name a concrete problem become findings.
 

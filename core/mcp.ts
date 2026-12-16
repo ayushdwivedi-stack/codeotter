@@ -5,7 +5,7 @@ import { S1_GATES, S1_SCORES, customGates } from "./engines.ts";
 import { store } from "./store.ts";
 import { parsePrUrl, validPrUrl } from "./git.ts";
 import { getRepoLearnings, reviewConfig } from "./context.ts";
-import { resolvePr, score } from "./review.ts";
+import { resolvePr, score, withoutTranscript } from "./review.ts";
 import { reviewPrompts } from "./fix.ts";
 import { reviewerParam, reviewNext } from "./review-next.ts";
 import { assertRepo, checkRepoScope, requestOrg, seesAll, visibleRepos } from "./access.ts";
@@ -470,7 +470,7 @@ async function callTool(name: string, rawArgs: unknown, ctx: McpContext): Promis
       const stored = await store.get(resolved.urlGuess);
       if (!stored) return toolError(`No stored review found for ${resolved.urlGuess}`);
       const shown = forViewer(stored, seesAll(ctx.viewer) ? null : await visibleRepos(ctx.viewer));
-      return okText(shown);
+      return okText(withoutTranscript(shown));
     } catch (err) {
       return toolError(err instanceof Error ? err.message : String(err));
     }
@@ -485,7 +485,7 @@ async function callTool(name: string, rawArgs: unknown, ctx: McpContext): Promis
       const { repo } = await resolveScopedPr(pr, repoHint, ctx.org, ctx.viewer);
       const res = await score(pr, force, repoHint);
       const shown = forViewer(res, seesAll(ctx.viewer) ? null : await visibleRepos(ctx.viewer));
-      return okText({ ...shown, agentPrompts: reviewPrompts(shown, repo) });
+      return okText({ ...withoutTranscript(shown), agentPrompts: reviewPrompts(shown, repo) });
     } catch (err) {
       return toolError(err instanceof Error ? err.message : String(err));
     }
