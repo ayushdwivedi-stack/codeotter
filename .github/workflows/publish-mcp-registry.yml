@@ -15,7 +15,7 @@
 # https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/<tag>, issuer
 # https://token.actions.githubusercontent.com), then change MCP_PUBLISHER_VERSION and MCP_PUBLISHER_SHA256
 # below (the sha256 of mcp-publisher_linux_amd64.tar.gz).
-name: Publish to MCP Registry
+name: publish-to-mcp-registry
 
 on:
   push:
@@ -25,7 +25,7 @@ on:
 permissions: {}
 
 jobs:
-  publish:
+  publish-to-mcp-registry:
     # Registry versions are immutable, so publish only from main or a release tag.
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -47,7 +47,7 @@ jobs:
             echo "npm answered HTTP $status for $name@$version (attempt $attempt of 60)"
             sleep 15
           done
-          echo "::error::$name@$version is not on npm after 15 minutes: check the Publish npm run for this tag, then re-run this job"
+          echo "::error::$name@$version is not on npm after 15 minutes: check the publish-npm-package run for this tag, then re-run this job"
           exit 1
       - name: Install mcp-publisher (pinned, checksum-verified)
         env:

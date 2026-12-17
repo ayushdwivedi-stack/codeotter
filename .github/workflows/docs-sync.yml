@@ -4,7 +4,7 @@
 # Needs the DOCS_SYNC_TOKEN secret: a fine-grained token with "Contents: read and write"
 # on dharmeshgurnani/codeotter-docs only. Without it this workflow skips, and the site
 # still picks up changes from its daily scheduled sync.
-name: Docs sync
+name: sync-docs-site
 
 on:
   push:
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  dispatch:
+  sync-docs-site:
     runs-on: ubuntu-24.04
     steps:
       - name: Trigger the docs site sync

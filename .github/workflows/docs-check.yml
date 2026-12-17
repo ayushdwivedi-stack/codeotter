@@ -1,7 +1,7 @@
 # Validates docs/ (published to docs.codeotter.io) on pull requests.
 # Pages may use Fumadocs MDX components but nothing that runs code; see docs/README.md.
 # Runs on `pull_request`, so pull requests from forks get no secrets.
-name: Docs check
+name: validate-docs
 
 on:
   pull_request:
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  validate-docs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

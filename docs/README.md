@@ -16,7 +16,7 @@ opens its source file here.
 | `docs/meta.json` | Sidebar order and section headings | |
 | `docs/images/<name>.png` | Images, referenced as `/images/<name>.png` | |
 
-Only `.mdx`/`.md` pages, `meta.json` and files in `images/` are accepted. The **Docs check** workflow rejects
+Only `.mdx`/`.md` pages, `meta.json` and files in `images/` are accepted. The **validate-docs** workflow rejects
 anything else.
 
 ## Page format (Fumadocs MDX)
@@ -142,7 +142,7 @@ These pages are built on our servers, so the check blocks anything that could ru
 
 ## Checking your change
 
-The **Docs check** workflow runs on every pull request that touches `docs/` and lists every problem with its line
+The **validate-docs** workflow runs on every pull request that touches `docs/` and lists every problem with its line
 number. To run it locally (Node 22+):
 
 ```bash

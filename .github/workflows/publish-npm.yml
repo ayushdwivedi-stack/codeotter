@@ -7,8 +7,8 @@
 # on npm is skipped, so a failed run can simply be retried: Actions > Run workflow, with the v* tag as the ref.
 #
 # The package has no build step: it is the tagged files listed in package.json `files`. Two jobs keep the OIDC
-# token away from this repository's code and dependencies. `verify` has read-only permissions: it checks the tag
-# against package.json and runs `npm run test:pack` (pack, install the tarball, run the launcher). `publish`
+# token away from this repository's code and dependencies. `verify-release` has read-only permissions: it checks the tag
+# against package.json and runs `npm run test:pack` (pack, install the tarball, run the launcher). `publish-npm-package`
 # holds `id-token: write` and only runs `npm publish --ignore-scripts`.
 #
 # One-time setup on npmjs.com: package `codeotter` > Settings > Trusted Publisher > GitHub Actions. Every field
@@ -21,7 +21,7 @@
 # every release until a maintainer approves it with 2FA, so a tag would not publish by itself. A new
 # configuration expires unless it completes a publish within 2 days, so add it shortly before tagging. npm does
 # not validate it when it is saved: a wrong value shows up as a failed publish.
-name: Publish npm
+name: publish-npm-package
 
 on:
   push:
@@ -31,7 +31,7 @@ on:
 permissions: {}
 
 jobs:
-  verify:
+  verify-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -76,9 +76,9 @@ jobs:
         if: steps.release.outputs.publish == 'true'
         run: npm run test:pack
 
-  publish:
-    needs: verify
-    if: needs.verify.outputs.publish == 'true'
+  publish-npm-package:
+    needs: verify-release
+    if: needs.verify-release.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -100,7 +100,7 @@ jobs:
             exit 1
           fi
           echo "npm $have on node $(node --version)"
-      - name: Publish codeotter@${{ needs.verify.outputs.version }} with provenance
+      - name: Publish codeotter@${{ needs.verify-release.outputs.version }} with provenance
         run: npm publish --ignore-scripts --provenance --tag "$DIST_TAG"
         env:
-          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          DIST_TAG: ${{ needs.verify-release.outputs.dist_tag }}

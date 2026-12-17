@@ -1,4 +1,4 @@
-name: CI
+name: build-and-test
 on:
   push:
     branches: [main]
@@ -8,31 +8,40 @@ on:
 permissions:
   contents: read
   checks: write
+concurrency:
+  group: build-and-test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
-  changes:
+  detect-changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       pull-requests: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      docker: ${{ steps.diff.outputs.docker }}
+      plugin: ${{ steps.diff.outputs.plugin }}
     steps:
       - id: diff
-        name: Skip the rest when only docs/ changed
+        name: Find which jobs the changed files need
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          code=true
+          code=true docker=true plugin=true
           if [ -n "$PR" ]; then
             files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')"
-            if [ -n "$files" ] && ! grep -qv '^docs/' <<<"$files"; then code=false; fi
+            if [ -n "$files" ]; then
+              grep -qv '^docs/' <<<"$files" || code=false
+              grep -qE '^(core|bin|test)/|^\.github/workflows/ci\.yml$|(^|/)(Dockerfile[^/]*|\.dockerignore|docker-compose\.yml|package\.json|package-lock\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$' <<<"$files" || docker=false
+              grep -qE '^(plugins|\.claude-plugin|\.agents)/|^\.github/workflows/ci\.yml$' <<<"$files" || plugin=false
+            fi
           fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-  test:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+          { echo "code=$code"; echo "docker=$docker"; echo "plugin=$plugin"; } | tee -a "$GITHUB_OUTPUT"
+  type-check-build-tests:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,16 +65,16 @@ jobs:
         if: always()
         with:
           report_paths: "test-results.xml,web/test-results/*.xml"
-          check_name: Test results
+          check_name: test-results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: playwright-traces
           path: web/test-results/
           if-no-files-found: ignore
-  npm-package:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+  npm-package-install-test:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -79,9 +88,9 @@ jobs:
         with: { node-version: "${{ matrix.node }}" }
       - name: Pack, install the tarball and run it (Node ${{ matrix.node }})
         run: npm run test:pack
-  sandbox-docker:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+  docker-integration-tests:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.docker == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -109,9 +118,9 @@ jobs:
         env:
           CODEOTTER_LIVE_DOCKER: "1"
           CODEOTTER_RELATED_IMAGE: ${{ matrix.server }}
-  plugin-validate:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+  validate-claude-plugin:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.plugin == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -121,11 +130,11 @@ jobs:
         with: { node-version: 24 }
       - name: Validate the Claude Code marketplace and plugin manifests
         run: npx -y @anthropic-ai/claude-code@latest plugin validate .
-  # The one check the main ruleset requires: add new jobs to needs. Skipped jobs (docs-only) pass.
+  # The one check the main ruleset requires: add new jobs to needs. Skipped jobs pass.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, test, npm-package, sandbox-docker, plugin-validate]
+    needs: [detect-changes, type-check-build-tests, npm-package-install-test, docker-integration-tests, validate-claude-plugin]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

@@ -1,4 +1,4 @@
-name: OpenSSF Scorecard
+name: openssf-scorecard
 on:
   push:
     branches: [main]
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 permissions: read-all
 jobs:
-  analysis:
+  openssf-scorecard:
     runs-on: ubuntu-latest
     permissions:
       security-events: write

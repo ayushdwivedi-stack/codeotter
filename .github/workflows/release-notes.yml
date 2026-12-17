@@ -1,6 +1,6 @@
 # Appends one line to the notes of every published release: the upgrade steps and the releases page.
 # Runs only `gh` against the release itself: no checkout, no third-party action. Idempotent.
-name: Release notes footer
+name: add-release-notes-footer
 
 on:
   release:
@@ -9,7 +9,7 @@ on:
 permissions: {}
 
 jobs:
-  footer:
+  add-release-notes-footer:
     if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

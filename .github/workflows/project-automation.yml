@@ -1,36 +1,19 @@
-name: Project Workflow & Triage
+name: label-new-issue
 
 on:
   issues:
-    types: [opened, edited, transferred, milestoned, demilestoned, labeled, unlabeled, closed, reopened]
-  pull_request:
-    types: [opened, edited, closed, reopened, assigned, unassigned, review_requested, review_request_removed, labeled, unlabeled, synchronize]
+    types: [opened]
 
 jobs:
-  triage:
+  label-new-issue:
     runs-on: ubuntu-latest
     permissions:
       issues: write
-      pull-requests: write
     steps:
-      - name: Assign default project status and labels
+      - name: Add status:triage when the issue has no status label
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const issueOrPr = context.payload.issue || context.payload.pull_request;
-            if (!issueOrPr) return;
-            
-            const repo = context.repo;
-            const number = issueOrPr.number;
-            const labels = issueOrPr.labels.map(l => typeof l === 'string' ? l : l.name);
-            
-            // Ensure status label if none present
-            const statusLabels = labels.filter(l => l.startsWith('status:'));
-            if (statusLabels.length === 0 && context.eventName === 'issues' && context.payload.action === 'opened') {
-              await github.rest.issues.addLabels({
-                owner: repo.owner,
-                repo: repo.repo,
-                issue_number: number,
-                labels: ['status:triage']
-              });
-            }
+            const { issue } = context.payload;
+            if (issue.labels.some((l) => l.name.startsWith('status:'))) return;
+            await github.rest.issues.addLabels({ ...context.repo, issue_number: issue.number, labels: ['status:triage'] });

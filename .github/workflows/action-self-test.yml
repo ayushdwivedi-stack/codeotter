@@ -1,4 +1,4 @@
-name: Action self-test
+name: github-action-self-test
 
 # Runs action.yml from this checkout with the CLI packed from this PR, against a stub model on Ollama's address ($0).
 # It posts the scorecard comment on the PR and checks that there is exactly one.
@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  self-test:
+  github-action-self-test:
     # A fork's token is read-only, so it cannot post the comment.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
