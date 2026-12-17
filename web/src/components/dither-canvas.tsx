@@ -1,7 +1,5 @@
 import { useEffect, useRef } from "react";
 
-// Animated ordered-dither shader: slow-moving noise quantised through an 8x8 Bayer matrix into the app's palette
-// (near-black, brand orange, amber) at a chunky pixel size. Static frame when the user prefers reduced motion.
 const VERT = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
 const FRAG = `
 #ifdef GL_FRAGMENT_PRECISION_HIGH

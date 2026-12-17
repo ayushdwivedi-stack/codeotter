@@ -1,5 +1,4 @@
-// Flute remains the renderer: this only selects the installed browser and a
-// higher-quality H.264 encoding profile for moving UI text.
+// Exports the cinematic film.
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -7,7 +6,6 @@ import { pathToFileURL } from 'node:url'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import type { BrowserType, Page } from 'playwright'
 
-// Flute's capture bridge, evaluated inside the page.
 declare const window: { __FLUTE_CAPTURE__?: { durationMs: number, seek: (elapsedMs: number) => unknown } }
 type ChildProcessModule = { spawn: (command: string, args: string[], options: SpawnOptions) => ChildProcess }
 
@@ -23,8 +21,6 @@ const launch=chromium.launch.bind(chromium)
 chromium.launch=async options=>{
   const browser=await launch(executablePath?{...options,channel:undefined,executablePath}:options)
   if(to>from){
-    // Sample a window of the same canonical clock. No motion curves change,
-    // and there is still exactly one Flute capture bridge in each renderer.
     const newPage=browser.newPage.bind(browser)
     browser.newPage=async options=>{
       const page=await newPage(options),goto=page.goto.bind(page)
@@ -51,8 +47,6 @@ childProcess.spawn=(command,args,options)=>{
   return spawn(command,args,options)
 }
 syncBuiltinESMExports()
-// Complex 3D DOM captures can exceed Flute's default 15-minute encoder timer.
-// Give only that render watchdog more time; do not alter animation timing.
 const schedule=globalThis.setTimeout
 globalThis.setTimeout=((callback: (...args: unknown[]) => void,ms?: number,...args: unknown[])=>schedule(callback,ms===15*60000?45*60000:ms,...args)) as typeof setTimeout
 const output=process.argv[2] || '.flute/exports/codeotter-cinematic-film-silent.mp4'

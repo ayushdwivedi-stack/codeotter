@@ -37,7 +37,6 @@ type Props = {
   repos: string[];
   route: string;
   openCounts: Record<string, number>;
-  // open pull requests in the active organization overdue or at risk against the review SLA
   sla?: { overdue: number; atRisk: number };
   settingsPages: { id: string; title: string; group: "settings" | "admin" | "workspace" | "repo" }[];
   org: string;
@@ -50,12 +49,10 @@ type Props = {
   update?: { version: string; url: string } | null;
 };
 
-// Selected page link: accent text plus a bar over the sub-menu guide line, so it never looks like the category title above it.
 const SUB_ACTIVE =
   "relative data-[active=true]:bg-transparent data-[active=true]:text-brand data-[active=true]:font-medium before:absolute before:-left-2.5 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full before:bg-brand before:opacity-0 data-[active=true]:before:opacity-100";
 const initials = (s: string) => s.split(/[\s/_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
 
-// One collapsible category with page links beneath it, wired exactly like the animate-ui demo (Collapsible + motion height).
 function NavGroup({ title, icon: Icon, pages, route, go, badge, landing }: { title: string; icon: typeof Settings2; pages: Page[]; route: string; go: (p: string) => void; badge?: number; landing?: string }) {
   const active = pages.some((p) => route === p.path) || (landing ? route.startsWith(landing) : false);
   const [open, setOpen] = useState(active);
@@ -87,7 +84,6 @@ function NavGroup({ title, icon: Icon, pages, route, go, badge, landing }: { tit
   );
 }
 
-// Header: the organization, as the demo's Team Switcher. Organizations are the owners of the onboarded repositories.
 function OrgSwitcher({ repos, orgs, active, setActive, canAddRepo, go }: { repos: string[]; orgs: string[]; active: string; setActive: (o: string) => void; canAddRepo: boolean; go: (p: string) => void }) {
   const { isMobile } = useSidebar();
   const count = repos.filter((r) => r.startsWith(`${active}/`)).length;
@@ -139,7 +135,6 @@ function OrgSwitcher({ repos, orgs, active, setActive, canAddRepo, go }: { repos
   );
 }
 
-// Footer: the account, as the demo's NavUser. Signed out it is a single "Sign in" button in the same slot.
 function NavUser({ user, signInAvailable, onLogin, onLogout }: { user: User | null; signInAvailable: boolean; onLogin: () => void; onLogout: () => void }) {
   const { isMobile } = useSidebar();
   if (!user) {
@@ -205,8 +200,6 @@ export function AppSidebar({ repositoriesLoaded = true, repos, route, openCounts
     if (isMobile) setOpenMobile(false);
     onLogin();
   };
-  // Active organization (owned by App, scopes every page): drives which repositories are listed. Follows the route
-  // when a page from another organization is opened (home links, direct URLs).
   const orgs = [...new Set(repos.map((r) => r.split("/")[0]))];
   const routeOrg = route.startsWith("/repo/") ? route.slice("/repo/".length).split("/")[0] : "";
   useEffect(() => {
@@ -221,7 +214,6 @@ export function AppSidebar({ repositoriesLoaded = true, repos, route, openCounts
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader className="gap-2">
-        {/* Brand as a slim row; the organization switcher below is the header's one prominent control */}
         <button type="button" aria-label="Code Otter home" onClick={() => go("/")} className="flex h-8 items-center gap-2 rounded-md px-2 text-sm font-semibold tracking-tight text-sidebar-foreground hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
           <img src="/codeotter-icon.svg" alt="" className="size-6 rounded-sm shrink-0" />
           <span className="truncate group-data-[collapsible=icon]:hidden">Code Otter</span>
@@ -285,7 +277,6 @@ export function AppSidebar({ repositoriesLoaded = true, repos, route, openCounts
           <SidebarGroup>
             <SidebarGroupLabel>Settings</SidebarGroupLabel>
             <SidebarMenu>
-              {/* Workspace: who and what (repositories, accounts). System: how CodeOtter runs (models, providers, sign-in). */}
               {settingsPages.some((p) => p.group === "workspace") && (
                 <NavGroup title="Workspace" icon={Users} route={route} go={go} pages={settingsPages.filter((p) => p.group === "workspace").map((p) => ({ title: p.title, path: `/settings/${p.id}` }))} />
               )}

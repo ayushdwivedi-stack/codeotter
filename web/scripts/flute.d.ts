@@ -1,6 +1,4 @@
-// Flute's index.d.ts re-exports './core' without file extensions, which NodeNext resolution
-// cannot follow from here. Declare the two functions the film composer calls, matching
-// dist/library/types/core/spatial.d.ts and authoring.d.ts.
+// Types for the Flute renderer.
 import "@webprodigies/flute";
 
 declare module "@webprodigies/flute" {

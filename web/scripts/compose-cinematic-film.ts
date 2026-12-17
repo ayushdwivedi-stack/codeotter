@@ -7,8 +7,6 @@ type Keyframe = { timeMs: number, value: number, easing: string }
 type Track = { target: { kind: 'camera' } | { kind: 'surface', id: string }, property: string, keyframes: Keyframe[] }
 type SceneNode = { id: string, transform: { x: number, y: number, z: number } }
 
-// Camera positions are derived from Flute's own rotation matrix. Equal-angle
-// endpoints describe rails across the app plane, not arbitrary screen pans.
 const duration = 74000, perspective = 2400
 const nodes: SceneNode[] = [], tracks: Track[] = []
 const key = (timeMs: number, value: number, easing = 'cinematic'): Keyframe => ({ timeMs, value, easing })
@@ -76,7 +74,6 @@ leaf('film-comment-options',-500,10,80,61500,68900,{lift:80,drift:90})
 leaf('film-comment',530,25,130,61900,69600,{lift:220,drift:100})
 leaf('film-end-title',-380,0,0,69000,75500,{lift:-50,drift:25})
 leaf('film-end-mascot',565,0,60,69200,75500,{lift:-60,drift:55})
-// Last shot holds to the final frame, rather than fading to blank white.
 for(const t of tracks.filter(t=>t.target.kind==='surface'&&['film-end-title','film-end-mascot'].includes(t.target.id))) t.keyframes=t.keyframes.filter(k=>k.timeMs<=duration)
 
 const definition={width:1920,height:1080,scene:{version:3,camera:{perspective},focus:{distance:2400,fStop:22,focalLength:45,maxBlur:0},nodes},motion:{durationMs:duration,speed:1,tracks}}

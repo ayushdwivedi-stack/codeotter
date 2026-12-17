@@ -18,7 +18,6 @@ import { Link } from "@/components/link";
 import { sessionGet, sessionSet, storageGet, storageSet } from "@/lib/storage";
 import { type Board, type Review, type User, forgeId, forgeLabel, repoFromUrl, repoLabel, repoSegments, VERDICT, effort, effortTone, tone } from "./types";
 
-// Routes are kept decoded: an Azure DevOps repository path (/repo/azure~org/My Project/repo) holds spaces.
 const here = () => {
   try { return decodeURI(location.pathname) + location.search; } catch { return location.pathname + location.search; }
 };
@@ -38,14 +37,11 @@ const useRoute = () => {
   return { path: route.split("?")[0], query: new URLSearchParams(route.split("?")[1]), go };
 };
 
-// The sidebar provider writes its open/closed state to a cookie but only reads `defaultOpen`; feed it back so a refresh keeps the state.
 const sidebarDefaultOpen = () => !/(?:^|;\s*)sidebar_state=false(?:;|$)/.test(document.cookie);
 
-// The shared badge (components/data-table.tsx) under its older name; tone "ok" | "warn" | "bad", none = neutral.
 export const Pill = ({ tone: t, children }: { tone?: string; children: React.ReactNode }) => (
   <Badge tone={t === "ok" || t === "warn" || t === "bad" ? t : "muted"}>{children}</Badge>
 );
-// One shape for every API response: JSON on success, {error} on failure; a 403 with login:true means "go sign in".
 const api = async (path: string, init?: RequestInit) => {
   const r = await fetch(path, init);
   const d = await r.json().catch(() => ({ error: `${r.status} ${r.statusText}` }));
@@ -59,12 +55,10 @@ export default function App() {
   const [boardOrg, setBoardOrg] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
-  // Active organization scopes the pages (home, sidebar). Remembered across refreshes.
   const [org, setOrgState] = useState(() => storageGet("code-otter.org") ?? "");
   const orgRef = useRef(org);
   orgRef.current = org;
   const setOrg = (o: string) => { setOrgState(o); storageSet("code-otter.org", o); };
-  // Signed-in user (session cookie). Login goes through the server's OAuth start endpoint.
   const [me, setMe] = useState<{ user: User | null; signInAvailable: boolean }>({ user: null, signInAvailable: false });
   const loadMe = () => api("/api/me").then(setMe).catch(() => {});
   const [loginError, setLoginError] = useState("");
@@ -73,7 +67,6 @@ export default function App() {
     const err = new URLSearchParams(location.search).get("login_error");
     if (err) { setLoginError(err.startsWith("Not invited") ? err : `Sign-in failed: ${err}`); go("/login", true); }
   }, []);
-  // Signed in and on the login page: nothing to do there.
   useEffect(() => { if (path === "/login" && me.user) go("/", true); }, [path, me.user]);
   const login = (provider = "github") => {
     const back = sessionGet("code-otter.back") || "/";
@@ -94,7 +87,6 @@ export default function App() {
       if (alive) { setBoard(b); setBoardOrg(org); setError(""); }
     }).catch((e) => {
       if (!alive) return;
-      // The previous organization's repositories must not feed the sidebar once its load has failed.
       setBoard(null);
       if (e.login && path !== "/login") go("/login", true); else setError(e.message);
     });
@@ -107,7 +99,6 @@ export default function App() {
     if (["/settings/forgejo", "/settings/gitea", "/settings/bitbucket", "/settings/azure", "/settings/gitlab"].includes(path)) go("/settings/git", true);
   }, [path]);
   const settingsPage = path.startsWith("/settings/") ? path.slice("/settings/".length) : "";
-  // /repo/owner/name -> reviews for that repo, /repo/owner/name/open -> its open pull requests (Azure: /repo/azure~org/project/repo)
   const repoParts = path.startsWith("/repo/") ? path.slice("/repo/".length).split("/") : [];
   const repoLen = repoSegments(repoParts[0] ?? "", repoParts, board?.repos ?? []);
   const repoPage = repoParts.slice(0, repoLen).join("/");
@@ -140,7 +131,7 @@ export default function App() {
         : org ? `Home / ${repoLabel(org)}` : "Home";
 
   useEffect(() => {
-    if (path === "/review") return; // ReviewPage sets rich PR-specific SEO metadata
+    if (path === "/review") return;
     if (path === "/login") {
       updateSeo({
         title: "Sign in · CodeOtter",
@@ -239,7 +230,6 @@ export default function App() {
 
 type ListProps = { board: Board | null; go: (p: string) => void; reviewUrl: (u: string) => string; repo?: string };
 const repoOf = repoFromUrl;
-// open PRs not yet reviewed, per repository, for the sidebar badges
 const openCounts = (board: Board | null) => {
   const out: Record<string, number> = {};
   if (!board) return out;
@@ -248,7 +238,6 @@ const openCounts = (board: Board | null) => {
   return out;
 };
 
-// The pull request on its own git provider, as that provider's mark at the end of a row.
 function ProviderLink({ url, forgeUrls }: { url: string; forgeUrls?: Record<string, string> }) {
   const repo = repoFromUrl(url, forgeUrls);
   const label = `Open on ${forgeLabel(repo)}`;
@@ -261,14 +250,11 @@ function ProviderLink({ url, forgeUrls }: { url: string; forgeUrls?: Record<stri
   );
 }
 
-// "3d ago" style; the exact time is in the cell's title.
 const ago = (iso: string) => {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
   return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : s < 86400 * 30 ? `${Math.round(s / 86400)}d ago` : new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 };
 
-// Reviewed pull requests, newest review first. On a repository page the repository is implied, so its name is only
-// shown on mixed lists. The PR title is the one link to the review.
 function ReviewedList({ board, go, reviewUrl, repo }: ListProps) {
   const rows = (board?.reviewed ?? []).filter((r) => !repo || repoOf(r.pr.url, board?.forgeUrls) === repo).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   if (!board) return <TableSkeleton rows={4} widths={["w-3/4", "w-20", "w-16", "w-12", "w-12", "w-20"]} />;

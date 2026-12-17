@@ -50,7 +50,6 @@ function Button({
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean
-    // Server call in flight: a spinner before the label, and the button disabled so it cannot be sent twice.
     loading?: boolean
   }) {
   const Comp = asChild ? Slot.Root : "button"

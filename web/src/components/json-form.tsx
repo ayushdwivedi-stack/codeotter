@@ -1,5 +1,4 @@
-// One renderer for every settings-style form. The server sends sections + fields as JSON; nothing here is page-specific.
-// Rule: the plainest control that does the job. Picklist over cards, range over slider widgets, text over anything fancier.
+// The one renderer for settings pages.
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Check, ChevronsUpDown, CircleHelp, Download, Loader2, Play, Plus, RefreshCw, Search, Settings2, Trash2, X } from "lucide-react";
@@ -13,48 +12,38 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from "@/components/animate-ui/components/radix/switch";
 
 export type Option = { value: string | number; label: string; icon?: string };
-// A list item may carry its own settings (fields + values); they open in an Animate UI dialog from a gear icon on the row.
 export type ListItem = string | { id: string; label: string; icon?: string; meta?: string; info?: string; badge?: string; progress?: number; actions?: Action[]; settings?: RowSettings };
-// A table cell: plain text, or text with an icon, a status tone (drawn as a badge) or monospace.
-// Table cells are the shared JSON cell (text, badge, icon, mono, info, progress, link); see components/data-table.tsx.
 export type { Cell } from "@/components/data-table";
-// A table row: cells by column key; settings open in the same dialog as list items, actions are row buttons.
-// `toggle` draws a switch after the gear: turning it on opens the settings dialog (when there are settings) and saves on
-// its Save; turning it off saves at once. The gear edits a row that is on, and is disabled while it is off.
-// help: a setup guide URL, opened in a new tab from the ? beside the dialog title.
 export type RowSettings = { title?: string; description?: string; help?: string; fields: Field[]; values: Record<string, unknown> };
 export type Row = { id: string; label: string; cells: Record<string, Cell>; actions?: Action[]; settings?: RowSettings; toggle?: boolean; toggleDisabled?: boolean; edited?: boolean };
 export type Field = {
   key: string;
   label: string;
-  type: "text" | "password" | "select" | "multiselect" | "combo" | "picker" | "number" | "range" | "checkbox" | "readonly" | "list" | "table" | "textarea" | "rows"; // textarea: one item per line
-  columns?: { key: string; label: string }[]; // table
-  fields?: Field[]; // rows: the sub-fields of each row; the value is a list of objects keyed by sub-field
+  type: "text" | "password" | "select" | "multiselect" | "combo" | "picker" | "number" | "range" | "checkbox" | "readonly" | "list" | "table" | "textarea" | "rows";
+  columns?: { key: string; label: string }[];
+  fields?: Field[];
   hint?: string;
-  text?: string; // inline label for a checkbox
+  text?: string;
   placeholder?: string;
   options?: Option[];
-  optionsBy?: { field: string; map: Record<string, (string | Option)[]> }; // options chosen by another field's value; an empty list means free text
-  optionsFrom?: { action: string; on: string[] }; // live options from a page action, refetched when a field in `on` is edited (settings dialogs)
+  optionsBy?: { field: string; map: Record<string, (string | Option)[]> };
+  optionsFrom?: { action: string; on: string[] };
   defaultBy?: { field: string; map: Record<string, string> };
   hideWhen?: { field: string; in: string[] };
   link?: { label: string; url: string };
   linkBy?: { field: string; map: Record<string, { label: string; url: string }> };
-  infoBy?: { field: string; map: Record<string, string> }; // info icon beside the label, chosen by another field's value
-  removable?: boolean; // list: whether rows can be removed (default true)
+  infoBy?: { field: string; map: Record<string, string> };
+  removable?: boolean;
   min?: number;
   max?: number;
   step?: number;
 };
-// `icon` names one of ACTION_ICONS, drawn before the label; `iconOnly` keeps just the icon (label becomes its accessible
-// name and tooltip); `loading` marks work the server reports in progress (e.g. a download); `danger` colours it light red.
 export type Action = { id: string; label: string; variant?: "default" | "outline"; needsSaved?: boolean; always?: boolean; disabled?: boolean; icon?: keyof typeof ACTION_ICONS; iconOnly?: boolean; loading?: boolean; danger?: boolean };
-export type Section = { id: string; title: string; description?: string; readonly?: boolean; fields: Field[]; actions?: Action[]; poll?: number }; // poll: refetch interval in ms while something is in progress
+export type Section = { id: string; title: string; description?: string; readonly?: boolean; fields: Field[]; actions?: Action[]; poll?: number };
 export type Values = Record<string, Record<string, unknown>>;
 
 const initials = (s: string) => s.split(/[\s/_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
 
-// Apply a change plus its knock-on effects (dependent defaults and option lists) inside one section.
 export function applyChange(section: Section, vals: Record<string, unknown>, key: string, value: unknown) {
   const next = { ...vals, [key]: value };
   for (const f of section.fields) {
@@ -64,12 +53,8 @@ export function applyChange(section: Section, vals: Record<string, unknown>, key
   return next;
 }
 
-// Fetches a field's live options: the page posts the dialog's values to its action and returns the options.
 const OptionsSource = createContext<((action: string, body: Record<string, unknown>) => Promise<Option[]>) | null>(null);
 
-// Fields with `optionsFrom` refetch when the dialog opens and (debounced) when a field they follow is edited. A small
-// spinner beside the label marks the update and stays at least SPIN_MS so it is seen; a toast says when the list
-// arrives. A result replaces the optionsBy list for the value it was fetched for.
 const SPIN_MS = 1200;
 function useLiveOptions(fields: Field[], rowId: string) {
   const source = useContext(OptionsSource);
@@ -108,13 +93,10 @@ function useLiveOptions(fields: Field[], rowId: string) {
     const l = live[f.key];
     return l?.options.length && f.optionsBy && l.for === String(vals[f.optionsBy.field] ?? "") ? { ...f, optionsBy: { ...f.optionsBy, map: { ...f.optionsBy.map, [l.for]: l.options } } } : f;
   };
-  // a dialog opening: drop the previous dialog's lists and refresh from the saved values
   const reset = (vals: Record<string, unknown>) => { stop(); setLive({}); setLoading({}); refresh(vals); };
   return { field, loading, edited, reset };
 }
 
-// Per-item settings in an Animate UI dialog, opened from a gear icon, or by the caller when `open` is given (a row
-// toggle turned on). Same generic controls; "Save" hands the values back to the list and persists them.
 function ItemSettingsDialog({ item, onChange, open, onOpenChange, disabled }: { item: Exclude<ListItem, string>; onChange: (values: Record<string, unknown>) => void; open?: boolean; onOpenChange?: (open: boolean) => void; disabled?: boolean }) {
   const s = item.settings!;
   const [vals, setVals] = useState<Record<string, unknown>>(s.values);
@@ -172,11 +154,9 @@ function ItemSettingsDialog({ item, onChange, open, onOpenChange, disabled }: { 
   );
 }
 
-// Searchable option list with an Add button per row; typed text that matches no option can be added as is.
-// Picking saves the section straight away with this field set to the picked value.
 function Picker({ f, vals, onPick, busy = false }: { f: Field; vals: Record<string, unknown>; onPick: (value: string) => void; busy?: boolean }) {
   const [q, setQ] = useState("");
-  const [picked, setPicked] = useState(""); // the row whose Add is in flight shows the spinner
+  const [picked, setPicked] = useState("");
   const opts = (f.options ?? f.optionsBy?.map[String(vals[f.optionsBy.field])] ?? []).map((o) => (typeof o === "object" ? { ...o, value: String(o.value) } : { value: o, label: o }));
   const term = q.trim();
   const shown = opts.filter((o) => `${o.label} ${o.value}`.toLowerCase().includes(term.toLowerCase()));
@@ -211,7 +191,6 @@ function Picker({ f, vals, onPick, busy = false }: { f: Field; vals: Record<stri
 }
 
 const ACTION_ICONS = { download: Download, check: Check, play: Play, trash: Trash2, refresh: RefreshCw, plus: Plus };
-// One row action button: icon + label, or icon only. Shared by table rows and list rows.
 function ActionButton({ a, busy, lock, fallback, onClick }: { a: Action; busy: boolean; lock: boolean; fallback: "default" | "outline"; onClick: () => void }) {
   const Icon = a.icon ? ACTION_ICONS[a.icon] : null;
   const loading = busy || !!a.loading;
@@ -223,14 +202,11 @@ function ActionButton({ a, busy, lock, fallback, onClick }: { a: Action; busy: b
   );
 }
 
-// Rows × columns; each row's gear (or toggle) opens its settings in the shared dialog. A save posts every row, with the
-// edited one marked, so the server applies only that row.
-// While any server call runs (`busy`), every row control is locked; the running one shows a spinner.
 function Table({ f, rows, onChange, onSave, onRowAction, busy = "", scope = "" }: { f: Field; rows: Row[]; onChange: (v: Row[]) => void; onSave?: (v: Row[]) => void; onRowAction?: (rowId: string, actionId: string) => void; busy?: string; scope?: string }) {
   const lock = busy !== "";
-  const [saving, setSaving] = useState(""); // row whose toggle or dialog save is in flight
+  const [saving, setSaving] = useState("");
   const cols = f.columns ?? [];
-  const [opening, setOpening] = useState(""); // row whose toggle was turned on and waits for its dialog's Save
+  const [opening, setOpening] = useState("");
   const commit = (id: string, patch: Partial<Row>) => {
     const next = rows.map((x) => (x.id === id ? { ...x, ...patch, edited: true } : { ...x, edited: false }));
     setSaving(id);
@@ -276,8 +252,6 @@ function Table({ f, rows, onChange, onSave, onRowAction, busy = "", scope = "" }
   );
 }
 
-// Native range input; the mouse wheel over it moves one step (up = more). The listener is attached by hand because
-// React's wheel listeners are passive, and the page must not scroll while the wheel adjusts the value.
 function Range({ id, f, value, onChange }: { id?: string; f: Field; value: number; onChange: (v: number) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   const latest = useRef({ value, onChange });
@@ -292,7 +266,7 @@ function Range({ id, f, value, onChange }: { id?: string; f: Field; value: numbe
       const min = f.min ?? 0;
       const max = f.max ?? 100;
       const next = Math.min(max, Math.max(min, latest.current.value + (e.deltaY < 0 ? step : -step)));
-      const rounded = Number(next.toFixed(6)); // 0.1 steps without float drift
+      const rounded = Number(next.toFixed(6));
       if (rounded !== latest.current.value) latest.current.onChange(rounded);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -308,7 +282,6 @@ const Control = ({ f, vals, onChange, onSaveList, id, scope = "", onItemAction, 
     case "readonly":
       return <span className="block py-2 text-[15px] break-all">{String(v ?? "")}</span>;
     case "list": {
-      // Items are strings or { id, label, icon?, meta?, settings? }; settings open in a dialog from the gear beside the remove control.
       const items = (Array.isArray(v) ? (v as ListItem[]) : []).map((it) => (typeof it === "string" ? { id: it, label: it } : it));
       return items.length ? (
         <ul className="max-w-[520px] divide-y divide-border rounded-md border border-border">
@@ -414,7 +387,6 @@ const Control = ({ f, vals, onChange, onSaveList, id, scope = "", onItemAction, 
       );
     }
     case "rows": {
-      // Repeatable objects: one table row per item, a control per sub-field, a remove button, and Add at the foot.
       const sub = f.fields ?? [];
       const items = Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
       const blank = () => Object.fromEntries(sub.map((s) => [s.key, s.options?.[0]?.value ?? ""]));
@@ -448,7 +420,6 @@ const Control = ({ f, vals, onChange, onSaveList, id, scope = "", onItemAction, 
     case "number":
       return <Input id={id} className={cls} type="number" min={f.min} max={f.max} step={f.step} placeholder={f.placeholder} value={String(v ?? "")} onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))} />;
     case "multiselect": {
-      // A checkbox per option; the value is the list of checked option values, in option order.
       const picked = new Set((Array.isArray(v) ? v : []).map(String));
       const opts = (f.options ?? []).map((o) => String(o.value));
       const toggle = (value: string, on: boolean) => onChange(opts.filter((o) => (o === value ? on : picked.has(o))));

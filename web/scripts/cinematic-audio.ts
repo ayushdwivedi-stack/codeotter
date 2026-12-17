@@ -1,4 +1,4 @@
-// Original procedural instrumental bed: no downloaded music or third-party audio.
+// Generates the film's audio bed.
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';

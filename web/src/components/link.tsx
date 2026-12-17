@@ -1,4 +1,4 @@
-// In-app link: a real anchor (keyboard reachable, middle-click opens a tab) that routes client-side on a plain click.
+// In-app link.
 export const Link = ({ path, go, className = "", children, ...rest }: { path: string; go: (p: string) => void; className?: string; children: React.ReactNode } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href" | "onClick" | "className" | "children">) => (
   <a
     href={path}

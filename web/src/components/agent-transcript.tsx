@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Badge } from "@/components/data-table";
 
-// One block of the review agent's run, as core/agent.ts records Pi's events.
 export type AgentEntry =
   | { type: "start"; model: string; tools: string[]; note?: string }
   | { type: "text"; text: string }
@@ -22,7 +21,6 @@ export function applyUpdate(entries: AgentEntry[], u: AgentUpdate): AgentEntry[]
   return next;
 }
 
-// The running review's events. The server sends everything so far on each connection, so a reconnect starts over.
 export function useAgentStream(url: string, running: boolean): AgentEntry[] {
   const [entries, setEntries] = useState<AgentEntry[]>([]);
   useEffect(() => setEntries([]), [url]);
@@ -38,7 +36,6 @@ export function useAgentStream(url: string, running: boolean): AgentEntry[] {
 }
 
 const pretty = (json: string) => { try { return JSON.stringify(JSON.parse(json), null, 2); } catch { return json; } };
-// read {"path":"a.ts","start":3} as a command line: read a.ts 3
 const line = (json: string) => { try { return Object.values(JSON.parse(json) as Record<string, unknown>).map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(" "); } catch { return json; } };
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 
@@ -78,7 +75,6 @@ function Entry({ e }: { e: AgentEntry }) {
   );
 }
 
-// What the review agent wrote and did, in order, as its terminal would show it.
 export function AgentTranscript({ entries, running }: { entries: AgentEntry[]; running: boolean }) {
   return (
     <div className="space-y-3" aria-live="off">

@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite'
 import demo from './vite.cinematic.config.ts'
 
-// Local, optimized render build. Normal vite build does not use this config.
 export default defineConfig({
   ...demo,
   define: {...demo.define, 'import.meta.env.DEV': 'true'},

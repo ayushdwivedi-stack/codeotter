@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { forgeLabel, repoFromUrl, repoLabel, repoSegments } from "./types";
 
-// Same rules as repoFromUrl in core/forges.ts: a PR URL maps to one repository id per provider.
 describe("repoFromUrl", () => {
   const origins = { gitea: "https://git.example", bitbucket: "https://bitbucket.org", bitbucketdc: "https://bb.corp", azure: "https://dev.azure.com", gitlab: "https://gitlab.example", forgejo: "" };
   it("maps each provider's PR URL to its repository id", () => {
@@ -26,7 +25,6 @@ describe("repoFromUrl", () => {
     expect(repoSegments("azure~contoso")).toBe(3);
     expect(repoSegments("bitbucket~team")).toBe(2);
     expect(forgeLabel("gitlab~acme/platform/api")).toBe("GitLab");
-    // GitLab: nested groups, the route's last part may be a view
     expect(repoSegments("gitlab~acme", ["gitlab~acme", "platform", "api"])).toBe(3);
     expect(repoSegments("gitlab~acme", ["gitlab~acme", "platform", "api", "open"])).toBe(3);
     expect(repoSegments("gitlab~acme", ["gitlab~acme", "web", "settings"])).toBe(2);

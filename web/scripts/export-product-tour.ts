@@ -1,5 +1,4 @@
-// Use Flute's canonical offline renderer with an installed browser when its
-// bundled Chromium is unavailable. Browser review stays in the shared preview.
+// Exports the product tour.
 import { createRequire } from 'node:module'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'

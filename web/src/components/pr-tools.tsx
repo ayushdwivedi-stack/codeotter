@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MarkdownView } from "@/components/markdown";
 
-// Server-registered PR tools (PR_TOOLS in server.ts): pick one, run it, then post the result or apply it to the PR.
 type Tool = { id: string; label: string; input: string | null; apply: string | null };
 type Result = { tool: string; markdown: string; at: string; message?: string };
 
@@ -22,7 +21,6 @@ export function PrTools({ org, prUrl }: { org: string; prUrl: string }) {
     fetch(endpoint).then((r) => r.json()).then((d: Tool[]) => {
       if (!alive || !Array.isArray(d)) return;
       setTools(d);
-      // keep the current pick only if the new list still has it
       setId((cur) => (cur && d.some((t) => t.id === cur) ? cur : d[0]?.id || ""));
     }).catch(() => {});
     return () => { alive = false; };

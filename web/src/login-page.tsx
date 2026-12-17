@@ -3,8 +3,6 @@ import { DitherCanvas } from "@/components/dither-canvas";
 import { toast } from "sonner";
 import { KeyRound, Loader2 } from "lucide-react";
 
-// Split login: the left column is the only way in (GitHub), the right column is showcase real estate whose content
-// comes from the server (showcase.json) so sponsors, community and case studies change without a code change.
 type Showcase = {
   headline: string;
   sub: string;
@@ -54,7 +52,6 @@ export const GitLabMark = () => (
   </svg>
 );
 
-// The mark for a provider id (sign-in buttons use "azure" for Microsoft Entra ID).
 export function ProviderMark({ id, signIn = false }: { id: string; signIn?: boolean }) {
   if (id === "gitlab") return <GitLabMark />;
   if (id === "forgejo") return <ForgejoMark />;
@@ -68,12 +65,11 @@ export function ProviderMark({ id, signIn = false }: { id: string; signIn?: bool
 export function LoginPage({ error, onLogin, go }: { error: string; onLogin: (provider: string) => Promise<void> | void; go: (p: string) => void }) {
   const [d, setD] = useState<LoginData | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [busy, setBusy] = useState(""); // provider whose sign-in is starting
+  const [busy, setBusy] = useState("");
   useEffect(() => { if (error) toast.error(error, { id: error }); }, [error]);
   useEffect(() => { if (loadError) toast.error(loadError, { id: loadError }); }, [loadError]);
   useEffect(() => {
     let alive = true;
-    // Same shape as App's api(): JSON on success, {error} on failure.
     fetch("/api/login")
       .then(async (r) => {
         const j = await r.json().catch(() => ({ error: `${r.status} ${r.statusText}` }));
@@ -89,7 +85,6 @@ export function LoginPage({ error, onLogin, go }: { error: string; onLogin: (pro
 
   return (
     <div className="grid min-h-svh grid-cols-1 bg-white lg:grid-cols-[minmax(420px,5fr)_7fr]">
-      {/* Left: the only way in */}
       <div className="flex flex-col px-5 py-6 sm:px-14 sm:py-8">
         <a className="flex items-center gap-2.5 no-underline cursor-pointer" onClick={() => go("/")}>
           <img src="/codeotter-icon.svg" alt="CodeOtter" className="size-7 rounded-[7px] shadow-xs" />
@@ -126,7 +121,6 @@ export function LoginPage({ error, onLogin, go }: { error: string; onLogin: (pro
         </div>
       </div>
 
-      {/* Right: showcase on a dithered shader */}
       <div className="relative hidden overflow-hidden bg-[#0a0a0b] text-white lg:block">
         <DitherCanvas className="absolute inset-0 h-full w-full" pixel={3} />
         <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0b] via-[#0a0a0b]/70 to-transparent" />

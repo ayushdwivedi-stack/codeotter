@@ -26,7 +26,6 @@ describe("JsonReport", () => {
   });
 
   it("renders sections whose lists are missing instead of crashing", () => {
-    // Server JSON with items/columns/rows left out: every section still mounts, and the table shows its empty text.
     const broken = [
       { id: "s", kind: "stats", title: "Stats" },
       { id: "t", kind: "table", title: "Table", empty: "Nothing here" },

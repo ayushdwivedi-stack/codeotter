@@ -42,7 +42,6 @@ export type Review = {
     outsideCallers: number;
     uniqueFiles: number;
     formatted: string;
-    // related repositories (Repository settings), already filtered to what this viewer may see
     related?: { repo: string; status: "ok" | "unsupported" | "failed" | "timeout" | "skipped"; callers: number; files: number; cached?: boolean; error?: string }[];
     relatedCallers?: { repo?: string; symbol: string; file: string; line: number; snippet: string }[];
     relatedHidden?: number;
@@ -56,7 +55,6 @@ export type Review = {
   };
   model: string;
   guide?: string | null;
-  // rule files read from a same-repository head (Repository settings / Rules source: head branch)
   rulesFromHead?: { ref: string; files: string[]; ignored: string[] } | null;
   learnings?: string[];
   linkedIssues?: { number: number; key?: string; repo?: string; title: string; body?: string; state?: string; url: string; labels?: string[] }[];
@@ -65,7 +63,6 @@ export type Review = {
     baseCommits?: { sha: string; message: string; author?: string }[];
   };
   gates?: { id: string; label: string; yes: number; pass: boolean; mode?: "warn" | "block" }[];
-  // /override on failing custom checks (core/merge-checks.ts), for the head commit they were given on
   overrides?: { check: string; label: string; by: string; reason: string; at: string; sha: string }[];
   engines?: { llm: string | null; s1: string | null };
   pending?: {
@@ -76,26 +73,20 @@ export type Review = {
   };
   commentsPosted?: string[];
   commentError?: string;
-  // self-contained prompts for coding agents: one per finding (by index, empty when dismissed) and one for all open ones
   agentPrompts?: { all: string; findings: string[] };
   analyzers?: { id: string; label: string; status: "ok" | "failed" | "timeout" | "unavailable"; found: number; kept: number; ms: number; error?: string }[];
-  // core/sandbox.ts SandboxRun; output is written by the pull request's code
   sandbox?: {
     status: "running" | "passed" | "failed" | "timeout" | "error" | "skipped";
     image: string; sha: string; targets: string[]; rejected: number; chosenBy: string;
     steps: { step: "setup" | "test"; exitCode: number | null; ms: number; network: boolean; timedOut: boolean }[];
     exitCode: number | null; failedTests: string[]; output: string; truncated: boolean; ms: number; error?: string;
   };
-  transcript?: AgentEntry[]; // the review agent's run; absent on lists and on reviews from before 0.13
+  transcript?: AgentEntry[];
   at: string;
 };
 export type User = { id: string; name: string; email: string; role: string; avatar: string };
 export type Board = { repo: string; repos: string[]; onboardingNeeded?: boolean; forgejoUrl?: string; forgeUrls?: Record<string, string>; model: string; baseUrl: string; store: string; update?: { version: string; url: string } | null; settingsPages: { id: string; title: string; group: "settings" | "admin" | "workspace" | "repo" }[]; reviewed: Review[]; open: OpenPr[]; sla?: { overdue: number; atRisk: number } };
 
-// A pull request URL's repository id, given the configured origins (provider id -> origin). Same rules as repoFromUrl in
-// core/forges.ts: owner/name for GitHub, Forgejo, Gitea and Bitbucket; PROJECT/repo for Bitbucket Data Center
-// (/projects/P/repos/r/...); org/project/repo for Azure DevOps (/org/project/_git/repo/...); group[/subgroup...]/project
-// for GitLab (/group/sub/project/-/merge_requests/...).
 export const repoFromUrl = (url: string, origins: Record<string, string> = {}) => {
   try {
     const u = new URL(url);
@@ -113,8 +104,6 @@ export const FORGE_PREFIX = /^(forgejo|gitea|bitbucket|bitbucketdc|azure|gitlab)
 export const forgeId = (id: string) => FORGE_PREFIX.exec(id)?.[1] || "";
 export const forgeLabel = (id: string) => FORGE_LABELS[forgeId(id)] || "GitHub";
 export const repoLabel = (id: string) => forgeId(id) ? `${id.replace(FORGE_PREFIX, "")} · ${forgeLabel(id)}` : id;
-// Repository ids have two segments, three for Azure DevOps (org/project/repo). A GitLab project sits under nested groups,
-// so its length comes from the route: `parts` is the path after /repo/, whose last part may be a view (open, settings).
 export const repoSegments = (id: string, parts: string[] = [], known: string[] = []) => {
   if (!id.startsWith("gitlab~")) return id.startsWith("azure~") ? 3 : 2;
   if (known.includes(parts.join("/"))) return parts.length;
@@ -130,5 +119,4 @@ export const effort = (score: number, lines: number) => {
   const n = score >= 80 ? 5 : score >= 60 ? 4 : score >= 40 ? 3 : score >= 20 ? 2 : 1;
   return { n, label: ["Trivial", "Simple", "Moderate", "Complex", "Critical"][n - 1], mins: Math.max(5, Math.round(lines / 8 / 5) * 5) };
 };
-// Badge tone for an effort level: 1-2 green, 3 amber, 4-5 red.
 export const effortTone = (n: number) => (n <= 2 ? "ok" : n === 3 ? "warn" : "bad");

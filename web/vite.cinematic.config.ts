@@ -5,7 +5,6 @@ import tailwindcss from '@tailwindcss/vite'
 import demo from './src/flute/demo.json' with { type: 'json' }
 import tour from './src/flute/tour-demo.json' with { type: 'json' }
 
-// Deliberately independent of vite.config.ts: no proxy, credentials, storage or live API.
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
     name: 'cinematic-fictional-api',

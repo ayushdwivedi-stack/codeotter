@@ -4,7 +4,6 @@ import { AnalyticsSkeleton } from "@/components/skeletons";
 
 type Period = { value: number; options: { value: number; label: string }[] };
 
-// Thin shell like Home: the server computes the sections and the period choices; the generic renderer draws them.
 export function AnalyticsPage({ go, version, org }: { go: (p: string) => void; version: number; org: string }) {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<{ sections: ReportSection[]; period: Period } | null>(null);

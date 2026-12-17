@@ -90,7 +90,6 @@ function parseMermaidFlowchart(raw: string): { nodes: MermaidNode[]; edges: Merm
   return { nodes: [...nodeMap.values()], edges };
 }
 
-// Also drawn on its own on the review page (the blast radius card), outside any markdown.
 export function MermaidDiagram({ code, isDark, className }: { code: string; isDark: boolean; className?: string }) {
   const [showSource, setShowSource] = useState(false);
   const { nodes, edges } = useMemo(() => parseMermaidFlowchart(code), [code]);

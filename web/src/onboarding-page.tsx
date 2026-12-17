@@ -10,10 +10,8 @@ import { GitHubMark, ForgejoMark, GiteaMark, BitbucketMark, AzureDevOpsMark, Git
 import { FORGE_LABELS } from "./types";
 import { storageSet } from "@/lib/storage";
 
-// Only an http(s) server origin becomes a link: the URL is typed by the user.
 const httpOrigin = (u: string): string => { try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:" ? x.origin + x.pathname.replace(/\/+$/, "") : ""; } catch { return ""; } };
 
-// One shape for every API response: JSON on success, {error} on failure (the error text, never the body, reaches the screen).
 const readJson = async (res: Response) => {
   const d = await res.json().catch(() => ({ error: String(res.status) }));
   if (!res.ok || d?.error) throw new Error(d?.error || String(res.status));
@@ -56,19 +54,15 @@ export function OnboardingPage({
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [loading, setLoading] = useState(true);
-  // The action in flight ("" when idle): every action button is disabled, the running one shows a spinner.
   const [busy, setBusy] = useState("");
   const [status, setStatus] = useState<OnboardingStatus | null>(null);
-  // Messages are Sonner toasts; the id keeps a repeated message (StrictMode, retries) from stacking.
   const setError = (m: string) => { if (m) toast.error(m, { id: m }); };
   const setSuccessBanner = (m: string) => { if (m) toast.success(m, { id: m }); };
   const setTestResult = (r: { ok: boolean; message: string } | null) => { if (r) (r.ok ? toast.success : toast.error)(r.message); };
   const [showManualGh, setShowManualGh] = useState(false);
 
-  // Step 1: Provider State
   type ProviderId = "github" | "forgejo" | "gitea" | "bitbucket" | "bitbucketdc" | "azure" | "gitlab";
   const [provider, setProvider] = useState<ProviderId>("github");
-  // Bitbucket Cloud and Azure DevOps have one public server; their form asks for an account email or organizations instead.
   const selfHosted = provider === "forgejo" || provider === "gitea" || provider === "bitbucketdc" || provider === "gitlab";
   const [forgeUser, setForgeUser] = useState("");
   const [forgeOrgs, setForgeOrgs] = useState("");
@@ -81,12 +75,9 @@ export function OnboardingPage({
   const [forgeClientId, setForgeClientId] = useState("");
   const [forgeClientSecret, setForgeClientSecret] = useState("");
 
-  // Step 2: Model State
   const [modelMode, setModelMode] = useState<"local" | "cloud">("local");
-  // Local choices (Laya for S1, Microsoft CodeReviewer as recommended default for LLM)
   const [localS1, setLocalS1] = useState("kev");
   const [localLlm, setLocalLlm] = useState("codereviewer");
-  // Cloud choices
   const [cloudS1Provider, setCloudS1Provider] = useState("jev");
   const [cloudS1Key, setCloudS1Key] = useState("");
   const [cloudS1Url, setCloudS1Url] = useState("");
@@ -95,13 +86,11 @@ export function OnboardingPage({
   const [cloudLlmKey, setCloudLlmKey] = useState("");
   const [cloudLlmUrl, setCloudLlmUrl] = useState("");
 
-  // Step 3: Repositories State
   const [repoChoices, setRepoChoices] = useState<RepoChoice[]>([]);
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
   const [repoSearch, setRepoSearch] = useState("");
   const [reposLoading, setReposLoading] = useState(false);
 
-  // Initial Data Load & Query Parameter Handling
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const connectedParam = urlParams.get("connected");
@@ -137,7 +126,6 @@ export function OnboardingPage({
     return () => { alive = false; };
   }, []);
 
-  // Fetch Available Repositories for Step 3
   const loadRepositories = () => {
     setReposLoading(true);
     fetch("/api/onboarding/repos")
@@ -160,7 +148,6 @@ export function OnboardingPage({
     }
   }, [step]);
 
-  // 1-Click Automated GitHub App Manifest Flow (just like Settings -> OAuth)
   const handleCreateGitHubApp = async () => {
     setError("");
     setBusy("github");
@@ -193,7 +180,6 @@ export function OnboardingPage({
     }
   };
 
-  // Test Provider Connection
   const handleTestProvider = async () => {
     setError("");
     setBusy("test");
@@ -226,7 +212,6 @@ export function OnboardingPage({
     }
   };
 
-  // Step 1 -> Step 2
   const handleSaveStep1 = async () => {
     setError("");
     setBusy("step1");
@@ -244,7 +229,6 @@ export function OnboardingPage({
         if (provider === "bitbucket") payload.user = forgeUser;
         if (provider === "azure") { payload.orgs = forgeOrgs; payload.tenant = forgeTenant; }
         payload.token = forgeToken;
-        // Bitbucket Data Center has no sign-in provider
         if (provider !== "bitbucketdc") {
           payload.clientId = forgeClientId;
           payload.clientSecret = forgeClientSecret;
@@ -266,7 +250,6 @@ export function OnboardingPage({
     }
   };
 
-  // Step 2 -> Step 3
   const handleSaveStep2 = async () => {
     setError("");
     setBusy("step2");
@@ -308,7 +291,6 @@ export function OnboardingPage({
     }
   };
 
-  // Step 3 Finish -> Save Repos, Complete, and drop straight to Dashboard
   const handleSaveStep3 = async () => {
     setError("");
     if (selectedRepos.length === 0) {
@@ -378,7 +360,6 @@ export function OnboardingPage({
   return (
     <>
       <div className="grid h-svh max-h-svh overflow-hidden grid-cols-1 bg-white lg:grid-cols-[minmax(560px,7fr)_5fr]">
-        {/* Left: Interactive Wizard (Scrollable) */}
         <div className="flex h-full flex-col overflow-y-auto px-6 py-6 sm:px-14 sm:py-10">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
@@ -390,7 +371,6 @@ export function OnboardingPage({
           </span>
         </div>
 
-        {/* Stepper Progress Indicator */}
         <div className="mt-6 grid grid-cols-3 gap-2">
           {[1, 2, 3].map((i) => (
             <div
@@ -403,9 +383,6 @@ export function OnboardingPage({
         </div>
 
         <div className="mt-8 flex-1">
-          {/* ========================================================================= */}
-          {/* STEP 1: Git & OAuth Provider                                              */}
-          {/* ========================================================================= */}
           {step === 1 && (
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-neutral-900 sm:text-3xl">
@@ -415,7 +392,6 @@ export function OnboardingPage({
                 Select where your onboarded repositories and developer identities live. If you use multiple forges, you can easily connect and configure the rest later in Admin &rarr; OAuth.
               </p>
 
-              {/* Provider Selection Cards (Using Dashboard Nested Card Geometry) */}
               <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {[
                   {
@@ -541,11 +517,9 @@ export function OnboardingPage({
                 })}
               </div>
 
-              {/* Provider Config Details */}
               <div className="mt-6 rounded-xl border border-neutral-200 bg-neutral-50/50 p-5">
                 {provider === "github" ? (
                   <div className="space-y-4">
-                    {/* 1-Click Manifest Action (Fastest & Simplest) */}
                     <div className="rounded-xl border border-neutral-300 bg-white p-4 shadow-xs">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
@@ -567,7 +541,6 @@ export function OnboardingPage({
                       </div>
                     </div>
 
-                    {/* Manual Fallback Option */}
                     <div className="pt-2">
                       <button
                         type="button"
@@ -757,9 +730,6 @@ export function OnboardingPage({
             </div>
           )}
 
-          {/* ========================================================================= */}
-          {/* STEP 2: AI Review Engine (System 1 + LLM)                                 */}
-          {/* ========================================================================= */}
           {step === 2 && (
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-neutral-900 sm:text-3xl">
@@ -769,7 +739,6 @@ export function OnboardingPage({
                 CodeOtter operates two concurrent engines: <strong>System 1</strong> for typed rubrics &amp; merge gates, and <strong>Language Model (LLM)</strong> for narrative walkthroughs &amp; suggestions.
               </p>
 
-              {/* Mode Toggle (No Emojis) */}
               <div className="mt-6 flex rounded-lg border border-neutral-200 bg-neutral-100 p-1">
                 <button
                   type="button"
@@ -793,7 +762,6 @@ export function OnboardingPage({
 
               {modelMode === "local" ? (
                 <div className="mt-5 space-y-6">
-                  {/* System 1 Model Selection (Kev Default) */}
                   <div>
                     <div className="mb-2">
                       <label className="block text-xs font-semibold text-neutral-900">
@@ -874,7 +842,6 @@ export function OnboardingPage({
                     </div>
                   </div>
 
-                  {/* Language Model Selection (Microsoft CodeReviewer Pre-selected, 2 cards per row) */}
                   <div>
                     <div className="mb-2">
                       <label className="block text-xs font-semibold text-neutral-900">
@@ -967,7 +934,6 @@ export function OnboardingPage({
                 </div>
               ) : (
                 <div className="mt-5 space-y-4">
-                  {/* Cloud System 1 */}
                   <div className="rounded-xl border border-neutral-200 p-4">
                     <h2 className="text-xs font-semibold text-neutral-900">System 1 Provider</h2>
                     <p className="mt-0.5 text-xs text-neutral-600">
@@ -1012,7 +978,6 @@ export function OnboardingPage({
                     )}
                   </div>
 
-                  {/* Cloud LLM */}
                   <div className="rounded-xl border border-neutral-200 p-4">
                     <h2 className="text-xs font-semibold text-neutral-900">Language Model (LLM) Provider</h2>
                     <p className="mt-0.5 text-xs text-neutral-600">
@@ -1079,9 +1044,6 @@ export function OnboardingPage({
             </div>
           )}
 
-          {/* ========================================================================= */}
-          {/* STEP 3: Connect Repositories                                              */}
-          {/* ========================================================================= */}
           {step === 3 && (
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-neutral-900 sm:text-3xl">
@@ -1091,7 +1053,6 @@ export function OnboardingPage({
                 Choose the repositories you want CodeOtter to monitor. Pull requests will be scored, reviewed, and tracked automatically.
               </p>
 
-              {/* Added Repositories Section (Shows when at least 1 repo is selected) */}
               {selectedRepos.length > 0 && (
                 <div className="mt-6 rounded-xl border border-neutral-200 bg-neutral-50/70 p-4">
                   <div className="flex items-center justify-between pb-3">
@@ -1151,7 +1112,6 @@ export function OnboardingPage({
                 </div>
               )}
 
-              {/* Available Repositories Header & Search Bar */}
               <div className="mt-6">
                 <div className="flex items-center justify-between mb-2.5">
                   <label className="block text-xs font-semibold text-neutral-900">
@@ -1202,7 +1162,6 @@ export function OnboardingPage({
                 </form>
               </div>
 
-              {/* Repositories Discovery List */}
               <div className="mt-3 max-h-[300px] overflow-y-auto rounded-xl border border-neutral-200 bg-white shadow-xs divide-y divide-neutral-100">
                 {reposLoading ? (
                   <div className="p-8 text-center text-sm text-neutral-500">
@@ -1210,7 +1169,6 @@ export function OnboardingPage({
                   </div>
                 ) : (
                   <>
-                    {/* If typing something not yet in choices, show instant Add row */}
                     {repoSearch.trim() && !repoChoices.some((c) => c.id.toLowerCase() === repoSearch.trim().toLowerCase()) && (
                       <div className="flex items-center justify-between px-4 py-3 text-sm bg-neutral-50/70">
                         <div className="flex min-w-0 items-center gap-3">
@@ -1308,7 +1266,6 @@ export function OnboardingPage({
         </div>
       </div>
 
-      {/* Right: Fixed Non-Scrolling Showcase, Sponsors & News */}
       <div className="relative hidden h-full overflow-hidden bg-[#0a0a0b] text-white lg:flex lg:flex-col justify-end p-12 xl:p-16">
         <DitherCanvas className="absolute inset-0 h-full w-full pointer-events-none" pixel={3} />
         <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0b] via-[#0a0a0b]/70 to-transparent pointer-events-none" />
@@ -1323,7 +1280,6 @@ export function OnboardingPage({
             Run 100% offline with zero external cloud dependencies or connect hosted models of your choice.
           </p>
 
-          {/* Sponsors & Community Section */}
           <div className="pt-4 border-t border-white/10 grid grid-cols-1 gap-6 sm:grid-cols-2">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/50 mb-2.5">

@@ -30,7 +30,6 @@ const InlineLoader = ({ text }: { text: string }) => (
   </span>
 );
 
-// Small in-report tables (pre-merge checks) use the shared table.
 const Md = ({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) => (
   <div className="my-1.5">
     <DataTable columns={head.map((label, i) => ({ key: String(i), label }))} rows={rows.map((r, i) => ({ id: String(i), cells: Object.fromEntries(r.map((c, j) => [String(j), c])) }))} />
@@ -46,7 +45,6 @@ const SANDBOX_BADGE: Record<NonNullable<Review["sandbox"]>["status"], { tone: "o
   skipped: { tone: "muted", text: "Skipped" },
 };
 const secs = (ms: number) => `${Math.round(ms / 100) / 10} s`;
-// The admin's test command on the PR head in Docker (core/sandbox.ts). The output is the PR code's own: shown as text.
 export const SandboxSection = ({ run }: { run: NonNullable<Review["sandbox"]> }) => {
   const b = SANDBOX_BADGE[run.status];
   return (
@@ -225,7 +223,6 @@ export function buildBlastMermaid(r: Review) {
     });
   }
 
-  // callers in related repositories: outside-repository nodes labelled with their repository
   const related = r.outsideDiffImpact?.relatedCallers ?? [];
   const hidden = r.outsideDiffImpact?.relatedHidden ?? 0;
   if (related.length || hidden) {
@@ -246,8 +243,6 @@ export function buildBlastMermaid(r: Review) {
 
 const RELATED_TONE = { ok: "ok", unsupported: "muted", failed: "bad", timeout: "warn", skipped: "muted" } as const;
 const RELATED_TEXT = { ok: "Searched", unsupported: "No code search", failed: "Failed", timeout: "Timed out", skipped: "Skipped" } as const;
-// Related repositories searched for usages of the changed symbols: one row per repository, then the usages found.
-// The server already dropped repositories this viewer cannot see; only their count arrives.
 export function RelatedRepos({ o }: { o: Review["outsideDiffImpact"] }) {
   const repos = o?.related ?? [];
   const usages = o?.relatedCallers ?? [];
@@ -273,7 +268,6 @@ export function RelatedRepos({ o }: { o: Review["outsideDiffImpact"] }) {
   );
 }
 
-// A finding in full: the explanation, the code it points at and the suggested replacement.
 function FindingBody({ f }: { f: Finding }) {
   const [text, ...hunk] = (f.detail || "").split("\n\n@@");
   return (
@@ -347,11 +341,8 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
     setShowScrollBottom(false);
     userScrolledUpRef.current = false;
   }, [pr, repoHint, rerunReq]);
-  // An organization change (reconciliation from the PR's owner) refetches the same review; keep what is on screen, drop only a stale error.
   useEffect(() => { setErr(""); }, [org]);
 
-  // `force` is consumed once: the URL is cleaned after the forced request but the prop keeps its value until the next navigation,
-  // and a later dependency change (e.g. org reconciliation) must not start a second model run.
   const forceRef = useRef(force);
   useEffect(() => { forceRef.current = force; }, [force]);
 
@@ -443,7 +434,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
     const k = w.file.split("/").slice(0, 3).join("/");
     cohorts.set(k, [...(cohorts.get(k) ?? []), w]);
   }
-  // A failed custom "block" check fails; any other failed check warns.
   const check = (ok: boolean, block = false) => <Badge tone={ok ? "ok" : block ? "bad" : "warn"}>{ok ? "Passed" : block ? "Failed" : "Warning"}</Badge>;
   const isScoreLoading = (key: string) => !!(pending?.scores && pending?.readyScores?.[key] === undefined);
   const prCommits = r.gitHistory?.prCommits ?? [];
@@ -644,7 +634,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
         )}
       </div>
 
-      {/* Changes File Tree (Animate UI Radix Files) */}
       <div>
         <H4>Changes ({p.changedFiles} {p.changedFiles === 1 ? "file" : "files"})</H4>
         <div className="my-1.5 rounded-[10px] border border-border bg-white">
@@ -695,7 +684,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
         </div>
       )}
 
-      {/* Actionable Findings & Learnings Interactive Bar */}
       {(v.findings.length > 0 || activeLearnings.length > 0) && (
         <div className="rounded-[10px] border border-border bg-white overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[#efefef] px-4 py-2.5 text-sm">
@@ -848,9 +836,7 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
         </div>
       )}
 
-      {/* Side-by-side (30% / 70%): CodeOtter · Scores & Merge Gates + CodeOtter AI Review */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[3fr_7fr] items-stretch">
-        {/* CodeOtter Scorecard & Pre-Merge Gates (30%) */}
         <div className="min-w-0 h-auto lg:h-[540px] flex flex-col overflow-hidden rounded-[10px] border border-border bg-white">
           <div className="shrink-0 flex items-center justify-between gap-2 border-b border-border bg-[#efefef] px-4 py-2.5 text-sm">
             <div className="flex min-w-0 items-center gap-2">
@@ -924,7 +910,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
           </div>
         </div>
 
-        {/* The review agent's run, live while it goes on and replayed afterwards */}
         <AnimateCode
           code={transcriptText(entries)}
           className="relative min-w-0 max-h-[75vh] min-h-[380px] lg:max-h-none lg:h-[540px] flex flex-col overflow-hidden rounded-[10px] border border-border bg-[#0d1117] text-neutral-200 group"
@@ -973,7 +958,6 @@ export function ReviewPage({ forgeUrls = {}, org = "", pr, repo: repoHint, force
         </AnimateCode>
       </div>
 
-      {/* Blast radius graph: its own full-width card below the scores and the AI review */}
       <MermaidDiagram code={buildBlastMermaid(r)} isDark={false} className="my-0 rounded-[10px] border-border" />
 
       <PrTools org={org} prUrl={p.url} />

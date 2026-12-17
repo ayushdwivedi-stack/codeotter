@@ -2,11 +2,9 @@ import { useEffect, useState } from "react";
 import { JsonReport, type ReportSection } from "@/components/json-report";
 import { ReportSkeleton } from "@/components/skeletons";
 
-// Thin shell: the server computes the dashboard sections, the generic report renderer draws them.
 export function HomePage({ go, version, org }: { go: (p: string) => void; version: number; org: string }) {
   const [sections, setSections] = useState<ReportSection[] | null>(null);
   const [err, setErr] = useState("");
-  // table filters the server offers (Review next: reviewer), sent back as query parameters
   const [filters, setFilters] = useState<Record<string, string>>({});
   useEffect(() => { setFilters({}); }, [org]);
   const query = new URLSearchParams({ org, ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) }).toString();

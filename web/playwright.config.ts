@@ -1,5 +1,4 @@
-// End to end against the real server in a throwaway home: JSON file storage, no PocketBase, no model, no forge token.
-// Needs web/dist (pnpm build) and a Chromium from `pnpm exec playwright install chromium`.
+// End-to-end tests against the real server.
 import { defineConfig } from "@playwright/test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,9 +1,7 @@
-// Small info icon with an Animate UI tooltip. Clicks stay on the icon so it can sit inside clickable cards.
+// Info icon with a tooltip.
 import { Info } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/animate-ui/components/animate/tooltip";
 
-// Tooltips read as short lines, never one paragraph: split on explicit line breaks, on " · " between facts, and
-// between sentences. Server text needs no special formatting.
 export const tipLines = (text: string) =>
   text
     .split(/\n+|\s+·\s+|(?<=[.!?])\s+(?=[A-Z0-9(])/)

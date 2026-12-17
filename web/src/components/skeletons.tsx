@@ -1,5 +1,4 @@
-// Loading states that mirror the real layouts, so the page does not jump when data arrives.
-// One skeleton per generic renderer: report (home), form (settings), table (lists), review (report page).
+// Loading states.
 import { Skeleton } from "@/components/ui/skeleton";
 import { DataTable } from "@/components/data-table";
 
@@ -14,7 +13,6 @@ const SectionHeading = ({ w = "w-28", sub = true }: { w?: string; sub?: boolean 
 
 export function TableSkeleton({ cols = 5, rows = 4, widths }: { cols?: number; rows?: number; widths?: string[] }) {
   const ws = widths ?? Array.from({ length: cols }, (_, i) => (i === 0 ? "w-3/4" : "w-16"));
-  // Drawn by the shared table, so the skeleton has exactly the real table's geometry.
   return (
     <div aria-busy="true" aria-label="Loading">
       <DataTable
@@ -36,7 +34,6 @@ const StatCardSkeleton = ({ button }: { button?: boolean }) => (
   </div>
 );
 
-// Home / any report: stat cards, Review next with its filter, reviewer workload, two tables, a link grid.
 export function ReportSkeleton() {
   return (
     <div className="space-y-8" aria-busy="true" aria-label="Loading">
@@ -59,7 +56,6 @@ export function ReportSkeleton() {
   );
 }
 
-// Analytics: six stat cards, the volume bars, then the four tables.
 export function AnalyticsSkeleton() {
   return (
     <div className="space-y-8" aria-busy="true" aria-label="Loading">
@@ -75,7 +71,6 @@ export function AnalyticsSkeleton() {
   );
 }
 
-// Settings: sections of label/control rows with an action row, like the JSON form.
 export function FormSkeleton({ sections = [4, 3] }: { sections?: number[] }) {
   return (
     <div className="w-full space-y-8" aria-busy="true" aria-label="Loading">

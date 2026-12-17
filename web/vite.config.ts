@@ -5,7 +5,6 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// The release the server runs: web is built from the same checkout, so the root package.json version is the server version.
 const version = (JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")) as { version: string }).version;
 
 const apiTarget = `http://127.0.0.1:${process.env.API_PORT || 4747}`;

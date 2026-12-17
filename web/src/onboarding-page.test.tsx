@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OnboardingPage } from "./onboarding-page";
 
-// Step 2, Cloud APIs: one System 1 box, one language model box whose providers come from the server.
 const status = {
   completed: false, appUrl: "", hasPb: false, primaryProvider: "github", forges: {}, oauth: null, repos: [],
   s1: { provider: "none", model: "", baseUrl: "", hasKey: false },

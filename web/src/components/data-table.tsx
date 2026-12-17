@@ -1,27 +1,18 @@
-// The one table in the app. Settings tables (json-form), report tables (json-report), the review and PR lists, the
-// review page's checks and the loading skeleton all draw through DataTable, so a table looks and behaves the same
-// everywhere: same shell, header, row spacing, badge, and the stacked card layout on small screens (index.css).
+// The one table and the one badge.
 import type { ReactNode } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { InfoTip } from "@/components/info-tip";
 import { Link } from "@/components/link";
 
-// ok green, warn amber, bad red, muted grey, info blue, accent purple (team learnings).
 export type Tone = "ok" | "muted" | "warn" | "bad" | "info" | "accent";
 
-// A JSON cell from the server: plain text or number, or text with an icon, a tone (drawn as a badge), monospace, an
-// info tooltip, a progress bar (0-100), or a link (`path` inside the app, `href` outside).
 export type Cell = string | number | { text: string; icon?: string; tone?: Tone; mono?: boolean; info?: string; progress?: number; path?: string; href?: string };
 
-// `align: "right"` for numbers and scores; `info` puts an info tooltip in the header (units, scale, what high means).
 export type Column = { key: string; label: string; align?: "right"; info?: string };
 export type TableRow = { id: string; cells: Record<string, ReactNode>; actions?: ReactNode };
 
-// The tone is only the light fill; text and the 1px border are the app's secondary text colour (neutral-700) on every badge.
 const TONE: Record<Tone, string> = { ok: "bg-green-50", muted: "bg-neutral-50", warn: "bg-amber-50", bad: "bg-red-50", info: "bg-blue-50", accent: "bg-purple-50" };
 
-// The one badge in the app: tables, verdicts, review-page chips, onboarding tags. Small 4px corners so it reads as a
-// tag, not a pill. `mono` for SHAs, line numbers and scores; `title` for a hover note.
 export const Badge = ({ tone = "muted", mono, title, className = "", children }: { tone?: Tone; mono?: boolean; title?: string; className?: string; children: ReactNode }) => (
   <span title={title} className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] border border-neutral-700 px-1.5 text-neutral-700 py-px align-middle text-xs font-medium ${mono ? "font-mono" : ""} ${TONE[tone]} ${className}`}>{children}</span>
 );
@@ -59,8 +50,6 @@ export function CellView({ c, go }: { c: Cell | null | undefined; go?: (path: st
   );
 }
 
-// Columns × rows. `actions` (buttons, toggles) sit in a trailing right-aligned column with the height of a small
-// button, so rows with and without buttons line up. On small screens each row becomes a card with labelled cells.
 export function DataTable({ columns, rows, empty = "Nothing yet." }: { columns: Column[]; rows: TableRow[]; empty?: ReactNode }) {
   const hasActions = rows.some((r) => r.actions);
   return (

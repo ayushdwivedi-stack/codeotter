@@ -59,7 +59,6 @@
 
 body { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
 
-/* Everything clickable shows a pointer; disabled controls say so. Anchors without href are used as in-app links. */
 @layer base {
   a, button, [role="button"], summary, select, label[for],
   input[type="checkbox"], input[type="radio"], input[type="range"], input[type="submit"] {
@@ -72,7 +71,6 @@ body { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
   [data-sidebar] a:hover, [data-sidebar] a:hover * { text-decoration-line: none; }
 }
 
-/* Mobile stacked rows for data tables (< 640px) so multi-column PR tables remain readable and tappable without horizontal scrolling */
 @media (max-width: 639px) {
   table.responsive-table,
   table.responsive-table tbody {
@@ -120,7 +118,6 @@ body { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
   }
 }
 
-/* Subtle, thin scrollbars without stepper arrow buttons */
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { JsonReport, type ReportSection } from "./json-report";
 import { ReportSkeleton } from "./skeletons";
 
-// Home's Review next section: server JSON through the generic report renderer, and the skeleton that mirrors it.
 const next: ReportSection = {
   id: "next", kind: "table", title: "Review next",
   columns: ["#", "Pull request", "Repository", "Priority", "Risk", "Blast radius", "Gates", "Reviewers", "Waiting", "Size", "Group"],
