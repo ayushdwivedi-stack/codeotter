@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A commit pushed while another review is running is no longer skipped.** The automatic review joined the running review of the older commit and recorded the new one as reviewed. The queue now records the commit that was actually reviewed and reviews the new one straight after. A TLA+ model of the queue (`pnpm test:spec`) checks this in CI (#248).
 - **Learned rules read reactions on comments posted by the GitHub App.** CodeOtter skipped inline comments written by a bot, which with the GitHub App are its own, so 👍 / 👎 and the text of replies there never counted. The MCP tool `codeotter_get_learned_rules` now also lists suggested rules, apart from the active ones (#225).
 - **The docs say exactly what secret masking covers.** The static analysis docs and the 0.9.0 entry said secret values never reach a prompt, a comment or a stored review. Only the values gitleaks reports are masked, in the scanner results, the model's reply and the transcript; the diff, the files the review agent reads and the diff hunk saved with each finding are not ([Static analysis](https://docs.codeotter.io/docs/review-context#static-analysis), #227).
 

@@ -26,7 +26,7 @@ test("Webhooks and the PR queue", async () => {
 
 const block = serverBlocks("pr-events", "webhooks", "forwarder", "forge-hooks");
 
-function load({ scoreFails = false, repos = ["acme/app", "gitea~acme/lib", "bitbucket~team/app", "azure~contoso/Web Shop/api"], trusted = true } = {}) {
+function load({ scoreFails = false, repos = ["acme/app", "gitea~acme/lib", "bitbucket~team/app", "azure~contoso/Web Shop/api"], trusted = true, activeReviews = new Map<string, { done: boolean }>(), reviewHead = async (): Promise<string | undefined> => undefined } = {}) {
   const settings = new Map<string, unknown>([["review", { auto: true, commands: true }], ["triage", { auto: false }], ["githubApp", { webhookSecret: "gh-secret" }], ["giteaWebhook", { secret: "gt-secret" }], ["bitbucketWebhook", { secret: "bb-secret" }], ["azureWebhook", { secret: "az-secret" }]]);
   const calls: unknown[][] = [];
   const forgeHooks: { id: number; config: { url: string; secret: string } }[] = [];
@@ -66,7 +66,8 @@ function load({ scoreFails = false, repos = ["acme/app", "gitea~acme/lib", "bitb
     triageConfig: async () => ({ auto: false, ...(settings.get("triage") || {}) }),
     reviewConfig: async () => ({ auto: false, commands: false, ...(settings.get("review") || {}) }),
     effectiveRules: async (_repo: string, ui: object) => ui,
-    skipReason,
+    skipReason, activeReviews,
+    shaMatch: (a = "", b = "") => !!a && !!b && (a.startsWith(b) || b.startsWith(a)),
     repoOf: (pr: { url: string }) => String(pr.url).replace("https://github.com/", "").split("/pull/")[0],
     ghEnv: () => process.env,
     repos: async () => repos,
@@ -76,7 +77,7 @@ function load({ scoreFails = false, repos = ["acme/app", "gitea~acme/lib", "bitb
     nativeRepo: (r: string) => r.replace(/^[a-z]+~/, ""),
     oneLine: (x: unknown, max: number) => String(x).replace(/\s+/g, " ").slice(0, max),
     triagePr: async (url: string) => { calls.push(["triage", url]); },
-    score: async (url: string, _force: boolean, repo: string) => { calls.push(["score", url, repo]); if (scoreFails) throw new Error("model down"); return { pr: { url } }; },
+    score: async (url: string, _force: boolean, repo: string) => { calls.push(["score", url, repo]); if (scoreFails) throw new Error("model down"); return { pr: { url, headRefOid: await reviewHead() } }; },
     syncPrComments: async (r: { pr: { url: string } }) => { calls.push(["sync", r.pr.url]); },
     normalizeForgePr: (p: { number: number; head?: { sha?: string }; draft?: boolean }, repo: string) => ({ url: `https://git.example/${repo.slice(6)}/pulls/${p.number}`, headRefOid: p.head?.sha, isDraft: !!p.draft, labels: [] }),
     parseCommand: (body: unknown) => { const m = String(body || "").match(/^\/(review|ask)(?:\s+(.*))?$/); return m ? { cmd: m[1], arg: m[2] || "" } : null; },
@@ -193,6 +194,39 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   await settle(api);
   assert.strictEqual(api.calls.filter((c) => c[0] === "score").length, 3, "a new head starts over");
   console.log("✓ failed reviews retry three times, ten minutes apart, and a new head starts over");
+}
+
+{
+  const url = "https://github.com/acme/app/pull/12";
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const scored = (api: ReturnType<typeof load>) => api.calls.filter((c) => c[0] === "score").length;
+  const recorded = (api: ReturnType<typeof load>) => (api.settings.get("autoReviewed") as Record<string, string>)[url];
+
+  const running = { done: false };
+  const heads = [a, b];
+  const joined = load({ activeReviews: new Map([[url, running]]), reviewHead: async () => { running.done = true; return heads.shift(); } });
+  joined.enqueuePr("acme/app", { url, headRefOid: b });
+  await settle(joined);
+  assert.strictEqual(scored(joined), 2, "the commit pushed during a running review gets its own review");
+  assert.strictEqual(recorded(joined), b);
+
+  const same = load({ activeReviews: new Map([[url, { done: false }]]), reviewHead: async () => b });
+  same.enqueuePr("acme/app", { url, headRefOid: b });
+  await settle(same);
+  assert.strictEqual(scored(same), 1, "a running review of the same commit is enough");
+
+  const stale = load({ reviewHead: async () => b });
+  stale.enqueuePr("acme/app", { url, headRefOid: a });
+  await settle(stale);
+  assert.strictEqual(recorded(stale), b, "the commit the review read is recorded, not the queued one");
+  stale.enqueuePr("acme/app", { url, headRefOid: b });
+  await settle(stale);
+  assert.strictEqual(scored(stale), 1, "and is not reviewed again");
+
+  const short = load({ reviewHead: async () => b });
+  for (let i = 0; i < 2; i++) { short.enqueuePr("acme/app", { url, headRefOid: b.slice(0, 12) }); await settle(short); }
+  assert.strictEqual(scored(short), 1, "an abbreviated SHA is the same commit");
+  console.log("✓ the queue records the commit that was reviewed and reviews one pushed during a running review");
 }
 
 {

@@ -38,6 +38,7 @@
     "co:install": "bash bin/install.sh",
     "test:forgejo": "node test/integration/forges.test.ts",
     "test:gitea": "node test/integration/forges.test.ts --gitea",
+    "test:spec": "node test/specs/check.ts",
     "test:related": "node test/integration/related.test.ts --live",
     "test:sso": "node test/integration/sso.test.ts --live",
     "test:sandbox": "node test/integration/sandbox.test.ts --live",

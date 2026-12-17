@@ -6,9 +6,9 @@ import { APP_URL, FORGE_API, FORGES, IS_SERVER, PORT, REPO_RE } from "./config.t
 import { store } from "./store.ts";
 import { guardedFetch } from "./outbound.ts";
 import { createGitHubAppJwt, forgeId, forgeOf, forgetGithubRepos, ghEnv, isForgeRepo, nativeRepo, normalizeForgePr, openPrs, repos } from "./git.ts";
-import { effectiveRules, reviewConfig } from "./context.ts";
+import { effectiveRules, reviewConfig, shaMatch } from "./context.ts";
 import { skipReason } from "./repo-rules.ts";
-import { score, syncPrComments, triageConfig, triagePr } from "./review.ts";
+import { activeReviews, score, syncPrComments, triageConfig, triagePr } from "./review.ts";
 import { SHA_RE } from "./merge-checks.ts";
 import { answerReplies, commandEnabled, commenterTrusted, commentPrNumber, oneLine, parseCommand, runCommand } from "./pr-tools.ts";
 import { repoOf } from "./views.ts";
@@ -91,10 +91,15 @@ async function handlePr(repo: string, p: QueuedPr) {
   const failed = (await store.getSetting("autoReviewFailed")) || {};
   const f = failed[p.url];
   if (f && f.sha === p.headRefOid && (f.tries >= MAX_REVIEW_TRIES || Date.now() - f.at < RETRY_AFTER)) return;
+  const inFlight = activeReviews.get(p.url);
+  const joined = !!inFlight && !inFlight.done;
   try {
-    await syncPrComments(await score(p.url, true, repo), repo, { postScores: true, postReview: true });
+    let review = await score(p.url, true, repo);
+    if (joined && !shaMatch(review.pr.headRefOid, p.headRefOid)) review = await score(p.url, true, repo);
+    const head = review.pr.headRefOid || p.headRefOid;
+    await syncPrComments(review, repo, { postScores: true, postReview: true });
     if (reviewed[p.url]) enqueueFeedback(repo, p.url);
-    reviewed[p.url] = p.headRefOid;
+    reviewed[p.url] = shaMatch(head, p.headRefOid) ? p.headRefOid : head;
     delete failed[p.url];
   } catch (e) {
     failed[p.url] = { sha: p.headRefOid, at: Date.now(), tries: f?.sha === p.headRefOid ? f.tries + 1 : 1, error: oneLine((e as Error).message, 300) };

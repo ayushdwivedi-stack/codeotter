@@ -40,6 +40,23 @@ CODEOTTER_KEYCLOAK_URL=http://localhost:8080 CODEOTTER_KEYCLOAK_ADMIN=admin:admi
 
 CI does not run it: run it by hand after changing sign-in.
 
+## Review queue model
+
+`test/specs/ReviewQueue.tla` is a [TLA+](https://lamport.azurewebsites.net/tla/tla.html) model of the review queue in `core/queue.ts` for one pull request. The TLC checker tries every order of pushes, late or lost webhooks, polls, manual reviews, failed reviews and a restart, within the limits in `ReviewQueue.cfg`, and checks that:
+
+- a commit is recorded as reviewed only after a review of it finished;
+- once pushes stop, the newest commit ends up reviewed or out of tries.
+
+```bash
+pnpm test:spec
+# Also print TLC's output, with the steps that lead to the old bug:
+node test/specs/check.ts --trace
+```
+
+It uses local Java, or Docker when there is none, and downloads the checker once to `~/.cache/codeotter`. The second run, `ReviewQueueBefore248.cfg`, must fail: it models the queue before [#248](https://github.com/dharmeshgurnani/codeotter/issues/248) and proves the model can catch that bug.
+
+The model checks the design, not the TypeScript. When you change how `enqueuePr()`, `drainPrQueue()` or `handlePr()` decide what to review or record, change the model too.
+
 ## Outbound limits
 
 Every call to a git server, model provider or issue tracker goes through `core/outbound.ts`, keyed by service:

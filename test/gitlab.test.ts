@@ -260,7 +260,7 @@ test("GitLab adapter and webhooks", async (ctx) => {
         withActor: (_actor: unknown, fn: () => unknown) => fn(),
         collectFeedback: async () => 0,
         effectiveRules: async (_repo: string, ui: object) => ui,
-        skipReason: () => "",
+        skipReason: () => "", activeReviews: new Map(), shaMatch: (a: string, b: string) => a === b,
       };
       const names = Object.keys(stubs);
       const q = new Function(...names, `${block}; return { handleWebhook, pending: () => PR_QUEUE.size || REPLY_QUEUE.size || prDraining };`)(...names.map((n) => stubs[n])) as {

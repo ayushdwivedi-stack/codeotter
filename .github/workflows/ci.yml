@@ -57,6 +57,8 @@ jobs:
         run: pnpm -C web build
       - name: Core and TUI tests (node:test)
         run: node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results.xml "test/*.test.ts"
+      - name: Review queue model (TLA+)
+        run: node test/specs/check.ts
       - name: Web tests (Vitest)
         run: pnpm -C web test -- --reporter=default --reporter=junit --outputFile=test-results/web.xml
       - name: Browser smoke (Playwright)
