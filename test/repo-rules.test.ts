@@ -1,6 +1,4 @@
-// Repository rules (core/repo-rules.ts): globs, path filters, path instructions, skip decisions, the .codeotter.json
-// merge, and that the file is read from the base repository's base branch only. A temp CODEOTTER_HOME, gh off PATH,
-// and fetch stubbed for the Gitea adapter; nothing leaves the machine.
+// Repository rules.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +23,6 @@ test("repository rules", async (ctx) => {
     const r = await import("../core/repo-rules.ts");
     const { normalizeReview, effectiveRules, repoConfigFile, clearRepoConfigCache } = await import("../core/context.ts");
 
-    // globs
     const yes = (glob: string, path: string) => assert.ok(r.globMatch(path, glob), `${glob} should match ${path}`);
     const no = (glob: string, path: string) => assert.ok(!r.globMatch(path, glob), `${glob} should not match ${path}`);
     yes("*.lock", "pnpm.lock"); yes("*.lock", "a/b/yarn.lock"); no("*.lock", "a/lock.txt");
@@ -41,7 +38,6 @@ test("repository rules", async (ctx) => {
     yes("**", "any/path/at/all.txt");
     ctx.diagnostic("glob matching");
 
-    // path filters and path instructions
     const diff = [
       "diff --git a/src/api/user.ts b/src/api/user.ts\n--- a/src/api/user.ts\n+++ b/src/api/user.ts\n@@ -1 +1 @@\n-a\n+b\n",
       "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n-x\n+y\n",
@@ -60,7 +56,6 @@ test("repository rules", async (ctx) => {
     assert.equal(r.pathInstructionBlock([{ path: "**/*.sql", instructions: "Reversible." }], r.diffFiles(diff)), "");
     ctx.diagnostic("path filters and path instructions");
 
-    // skip decisions
     const rules = r.normalizeRules({ skipAuthors: "dependabot[bot]\n*-bot", skipLabels: ["No-Review"], skipTitleKeywords: "WIP\n[skip review]", skipBaseBranches: ["gh-pages", "release/*"] });
     const pr = { isDraft: false, labels: [{ name: "feature" }], title: "Add totals", author: { login: "dev" }, baseRefName: "main" };
     assert.equal(r.skipReason(pr, rules), "");
@@ -78,7 +73,6 @@ test("repository rules", async (ctx) => {
     assert.equal(r.skipReason({ ...pr, title: "Totals [Skip Review]" }, rules), "title [skip review]");
     ctx.diagnostic("skip decisions");
 
-    // settings round trip: the page sends text, one item per line; review settings keep their own keys
     const saved = normalizeReview({ auto: true, pathExclude: " **/*.lock \n\n dist/ ", pathInstructions: "src/**: Keep handlers small.\nnot an instruction", skipAuthors: ["a", "a", 3] });
     assert.deepEqual(saved.pathExclude, ["**/*.lock", "dist/"]);
     assert.deepEqual(saved.pathInstructions, [{ path: "src/**", instructions: "Keep handlers small." }]);
@@ -87,7 +81,6 @@ test("repository rules", async (ctx) => {
     assert.equal(r.rulesAsText(saved).pathInstructions, "src/**: Keep handlers small.");
     ctx.diagnostic("settings round trip");
 
-    // .codeotter.json: only the keys it sets, and they win
     assert.deepEqual(r.parseRepoConfig('{"pathExclude":["*.snap"],"reviewDrafts":true,"unknown":1}'), { pathExclude: ["*.snap"], reviewDrafts: true });
     assert.deepEqual(r.parseRepoConfig('{"pathInstructions":[{"path":"db/**","instructions":"Reversible."},{"path":1}]}'), { pathInstructions: [{ path: "db/**", instructions: "Reversible." }] });
     assert.throws(() => r.parseRepoConfig("{ nope"), /\.codeotter\.json/);
@@ -103,7 +96,6 @@ test("repository rules", async (ctx) => {
     assert.deepEqual(none.pathExclude, ["dist/"]);
     assert.equal(none.configFile, null);
     assert.equal(none.checks, undefined);
-    // custom pre-merge checks in the file replace Repository settings' (normalised like the settings page's)
     clearRepoConfigCache();
     files = { "acme/shop@main:.codeotter.json": JSON.stringify({ checks: [{ name: "Changelog", instructions: "Has a CHANGELOG line?", mode: "block" }, { instructions: "" }, { instructions: "Tests?", mode: "bogus" }] }) };
     const withChecks = await effectiveRules("gitea~acme/shop", ui, { baseRefName: "main" });
@@ -112,7 +104,6 @@ test("repository rules", async (ctx) => {
     assert.deepEqual(withChecks.pathExclude, ["dist/"]);
     ctx.diagnostic("config merge");
 
-    // fork safety: a fork PR's head carries a .codeotter.json that would turn every rule off; only the base is read
     clearRepoConfigCache();
     sent.length = 0;
     files = {
@@ -127,7 +118,6 @@ test("repository rules", async (ctx) => {
     assert.deepEqual(sent, ["https://git.example.test/api/v1/repos/acme/shop/contents/.codeotter.json?ref=main"]);
     assert.equal(r.skipReason({ title: "WIP: try", baseRefName: "main" }, forked), "title WIP");
     await assert.rejects(repoConfigFile("gitea~acme/../x"), /Invalid repository/);
-    // GitHub with gh unavailable reads as no file, like the guide detection
     assert.equal(await repoConfigFile("acme/shop", "main"), null);
     ctx.diagnostic("fork safety");
   } finally {

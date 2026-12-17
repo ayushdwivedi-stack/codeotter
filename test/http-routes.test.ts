@@ -1,5 +1,4 @@
-// The HTTP app through app.request(): no server, no port. A temp CODEOTTER_HOME with file storage, PATH cut down to node's
-// own directory so neither a local PocketBase nor gh is found, and outbound fetch refused.
+// HTTP routes through app.request().
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,7 +59,6 @@ test("http routes", async (ctx) => {
   ctx.diagnostic("webhooks: POST only, unconfigured sources and missing secrets refused before any work");
 
   {
-    // file storage has no accounts: the single operator is owner, so gated routes answer
     const [status, body] = await json(await app.request("/api/reviews?org=acme"));
     assert.equal(status, 200);
     assert.equal(body.store, "files");
@@ -72,7 +70,6 @@ test("http routes", async (ctx) => {
   ctx.diagnostic("gated routes answer the operator in file mode; ?org= is validated");
 
   {
-    // onboarding's language model list is PROVIDERS minus local models, so it cannot drift from Settings
     const { PROVIDERS } = await import("../core/providers.ts");
     const [status, body] = await json(await app.request("/api/onboarding"));
     assert.equal(status, 200);
@@ -84,7 +81,6 @@ test("http routes", async (ctx) => {
   ctx.diagnostic("onboarding status lists the hosted language model providers");
 
   {
-    // analytics events in file mode: one JSON line each in CODEOTTER_HOME/analytics.jsonl
     const post = await app.request("/api/learnings?org=acme", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prUrl: "https://github.com/acme/api/pull/3", title: "noise" }) });
     assert.equal(post.status, 200);
     const [status, body] = await json(await app.request("/api/analytics?org=acme&days=7"));
@@ -106,7 +102,6 @@ test("http routes", async (ctx) => {
   ctx.diagnostic("avatar redirect keeps its cache header; favicon is served");
 
   {
-    // the Model provider dialog lists models from what is typed: chat models only, nothing saved or audited
     const seen: string[] = [];
     globalThis.fetch = async (url, init) => {
       seen.push(`${url} ${new Headers(init?.headers).get("authorization")}`);
@@ -129,7 +124,6 @@ test("http routes", async (ctx) => {
   ctx.diagnostic("listmodels lists chat models from a typed key without saving it");
 
   {
-    // a running review's transcript: what happened so far, then each update, then done
     const { agentLog } = await import("../core/agent.ts");
     const { activeReviews } = await import("../core/review.ts");
     const url = "https://github.com/acme/api/pull/9";

@@ -1,6 +1,4 @@
-// Audit log access through app.request() with accounts: PB_URL points at an in-memory fake PocketBase (fetch stub), so
-// the owner, an admin and a developer each sign in by token. Only the owner reaches the page and the CSV export, the
-// sidebar lists the page for owners only, and a gated save is recorded under the account that made it.
+// Audit log access.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +36,6 @@ test("audit log access", async (ctx) => {
     if (path === "collections/settings/records") return method === "GET" ? Response.json({ items: [], totalItems: 0 }) : Response.json({});
     if (path === "collections/audit/records") {
       if (method === "POST") { audit.push(JSON.parse(String(init.body))); return Response.json({}); }
-      // retention's query for entries past the window: none here
       if (url.searchParams.get("filter")?.startsWith("at<")) return Response.json({ items: [], totalItems: 0, totalPages: 1 });
       return Response.json({ items: [...audit].reverse(), totalItems: audit.length, totalPages: 1 });
     }

@@ -1,5 +1,4 @@
-// "Fix with AI": agent prompts, the patch check behind /fix, and /fix itself with the model, store, forge and posting
-// stubbed. The pure parts run from core/fix.ts in a temp CODEOTTER_HOME; /fix runs its real <fix-command> block.
+// Fix with AI prompts and the /fix command.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,7 +39,6 @@ test("Fix with AI: prompts, patch check, /fix", async (ctx) => {
   assert.equal(fix.hunkAt(diff, "nope.js", 1), "");
   ctx.diagnostic("hunkAt picks the file's hunk");
 
-  // Prompts: repo without provider prefix, PR, branch, file:line, finding, hunk, suggested fix, guide note.
   const f: Finding = { file: "src/cart.js", line: 3, severity: "high", title: "Tax applied twice", detail: "total() multiplies by 1.15 after sum() already adds tax.", suggestion: "  return t;", hunk };
   const pctx = { repo: "forgejo~acme/shop", pr: { url: "https://git.example/acme/shop/pulls/7", number: 7, title: "fix totals", headRefName: "fix-tax", baseRefName: "main" }, guide: "AGENTS.md + CLAUDE.md" };
   const one = fix.findingPrompt(pctx, f);
@@ -57,19 +55,16 @@ test("Fix with AI: prompts, patch check, /fix", async (ctx) => {
   assert.ok(prompts.all.includes("Fix 1 finding ") && !prompts.all.includes("Repository instructions"));
   ctx.diagnostic("finding and all-findings prompts");
 
-  // Posted block: collapsed, fenced longer than any backtick run inside, comment markers broken up.
   const details = fix.promptDetails("x ```` y <!-- codeotter:review -->");
   assert.ok(details.startsWith("<details>\n<summary>🤖 Prompt for AI agents</summary>") && details.endsWith("</details>"));
   assert.ok(details.includes("`````text\n") && !details.includes("<!-- codeotter:review -->"), details);
   assert.equal(fix.promptDetails(""), "");
   ctx.diagnostic("collapsed prompt block is safe to post");
 
-  // Suggestions keep the first line's indentation (committed as is).
   assert.equal(deriveSuggestionFromDetail({ file: "a.js", line: 2, title: "t", suggestion: "\n    return 1;\n  }\n" }).suggestion, "    return 1;\n  }");
   assert.equal(deriveSuggestionFromDetail({ file: "a.js", line: 2, title: "t", suggestion: "```js\n  x();\n```" }).suggestion, "  x();");
   ctx.diagnostic("suggestions keep indentation");
 
-  // Patch check: applies in memory against the head, with offset; mismatches, other files and overlaps are rejected.
   const head = "export function total(items) {\n  const t = sum(items);\n  return t * 1.15;\n}\n";
   const files = new Map([["src/cart.js", head]]);
   const good = "Here you go:\n```diff\n--- a/src/cart.js\n+++ b/src/cart.js\n@@ -2,3 +2,3 @@\n   const t = sum(items);\n-  return t * 1.15;\n+  return t;\n }\n```";
@@ -84,17 +79,14 @@ test("Fix with AI: prompts, patch check, /fix", async (ctx) => {
   const overlap = "--- a/src/cart.js\n+++ b/src/cart.js\n@@ -3 +3 @@\n-  return t * 1.15;\n+  return t;\n@@ -3 +3 @@\n-  return t * 1.15;\n+  return t + 0;";
   assert.equal(fix.patchReplacements(overlap, files).ok.length, 1);
   assert.match(fix.patchReplacements(overlap, files).rejected[0], /overlaps/);
-  // a pure insertion takes in the context line above it; a pure deletion too
   const insert = "--- a/src/cart.js\n+++ b/src/cart.js\n@@ -2,2 +2,3 @@\n   const t = sum(items);\n+  if (!t) return 0;\n   return t * 1.15;";
   assert.deepEqual(fix.patchReplacements(insert, files).ok, [{ file: "src/cart.js", startLine: 2, endLine: 2, text: "  const t = sum(items);\n  if (!t) return 0;" }]);
   const del = "--- a/src/cart.js\n+++ b/src/cart.js\n@@ -1,3 +1,2 @@\n export function total(items) {\n-  const t = sum(items);\n   return t * 1.15;";
   assert.deepEqual(fix.patchReplacements(del, files).ok, [{ file: "src/cart.js", startLine: 1, endLine: 2, text: "export function total(items) {" }]);
-  // a removed SQL-style "-- " line is not a file header
   assert.equal(fix.parsePatch("--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,1 @@\n--- old comment\n select 1;")[0].lines[0], "--- old comment");
   assert.match(fix.patchReplacements("--- a/src/cart.js\n+++ b/src/cart.js\n@@ -3 +3 @@\n-  return t * 1.15;\n+  x = ```", files).rejected[0], /code fence/);
   ctx.diagnostic("patches are checked against the head before posting");
 
-  // /fix: real <fix-command> block, stubbed model, store and posting.
   const pr = { url: "https://github.com/acme/shop/pull/7", number: 7, title: "fix totals", headRefName: "fix-tax", headRefOid: "abc1234def", files: [] };
   function load({ answer = good, findings = [f, { file: "README.md", severity: "nit", title: "nit", detail: "" }, { file: "src/cart.js", line: 1, severity: "low", title: "Name", detail: "" }] as Finding[], model = "stub", api = "" } = {}) {
     const calls: { prompts: string[]; posted: { findings: Finding[]; opts: unknown }[] } = { prompts: [], posted: [] };

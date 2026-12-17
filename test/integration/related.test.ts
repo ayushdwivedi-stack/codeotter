@@ -1,7 +1,4 @@
-// Related repositories against a live Forgejo or Gitea (core/clones.ts through core/related.ts): a private repository
-// cloned with a read-only token, its default branch searched with git grep, refreshed after a push, and deleted from disk
-// once the token is revoked. Opt-in (CODEOTTER_LIVE_DOCKER=1, or `pnpm test:related`) and a reachable Docker daemon, else
-// skipped. The image is CODEOTTER_RELATED_IMAGE (default Gitea). Only a throwaway container and a temp directory are written.
+// Related repositories against a live Forgejo or Gitea.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";

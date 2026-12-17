@@ -1,5 +1,4 @@
-// Review strictness profile and minimum severity to post: profile -> effective settings, what a Repository settings save
-// stores, the language-model prompt per profile, and the findings posted to a pull request (Forgejo, stubbed fetch).
+// Review profiles and minimum severity.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +18,6 @@ test("review profile", async (ctx) => {
   const { store } = await import("../core/store.ts");
   const realFetch = globalThis.fetch;
   try {
-    // ---- profile -> effective settings ----
     assert.deepEqual(resolveReview({}), REVIEW_DEFAULTS);
     assert.equal(resolveReview({ profile: "chill" }).maxFindings, PROFILES.chill.maxFindings);
     assert.equal(resolveReview({ profile: "chill" }).reflectMin, 7);
@@ -30,7 +28,6 @@ test("review profile", async (ctx) => {
     ctx.diagnostic("profile supplies maxFindings / reflectMin defaults; explicit values win");
 
     const repo = "forgejo~acme/shop";
-    // An old install-wide "review" setting pins nothing once the repository has its own saved settings.
     await store.setSetting("review", { ...REVIEW_DEFAULTS });
     await store.setSetting("repoSettings", { [repo]: { review: { profile: "chill" } } });
     const chill = await reviewConfig(repo);
@@ -42,14 +39,11 @@ test("review profile", async (ctx) => {
     assert.equal(explicit.reflectMin, 3);
     ctx.diagnostic("reviewConfig resolves the repository's profile over the legacy global values");
 
-    // ---- what a save stores ----
     const balanced = resolveReview({});
-    // Switching profile with the sliders untouched: they follow the new profile.
     const s1 = storedReview(balanced, { ...balanced, profile: "chill" });
     assert.equal(s1.profile, "chill");
     assert.ok(!("maxFindings" in s1) && !("reflectMin" in s1));
     assert.equal(resolveReview(s1).maxFindings, 5);
-    // A value moved off the profile's default is explicit and kept, also across a later profile change.
     const s2 = storedReview(balanced, { ...balanced, maxFindings: 10 });
     assert.equal(s2.maxFindings, 10);
     const s3 = storedReview(resolveReview(s2), { ...resolveReview(s2), profile: "chill" });
@@ -59,7 +53,6 @@ test("review profile", async (ctx) => {
     assert.equal(storedReview(balanced, { minSeverity: "critical" }).minSeverity, "nit");
     ctx.diagnostic("saves keep only explicit maxFindings / reflectMin");
 
-    // ---- prompt per profile ----
     const pr = { url: "https://forgejo.test/acme/shop/pulls/3", number: 3, title: "Fix totals", author: { login: "dev" }, baseRefName: "main", headRefName: "fix", changedFiles: 1, additions: 1, deletions: 1, files: [] };
     const diff = "diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-a\n+b";
     const c = { provider: "test", model: "stub", baseUrl: "", apiKey: "" } as Parameters<typeof prompt>[2];
@@ -71,7 +64,6 @@ test("review profile", async (ctx) => {
     assert.ok(pAssertive.includes("Max 12 findings") && pAssertive.includes("Profile: assertive") && /nitpicks/.test(pAssertive));
     ctx.diagnostic("prompt instructions vary by profile");
 
-    // ---- posted output filtered by minimum severity ----
     const findings = [
       { severity: "high" as const, file: "a.js", line: 1, title: "Drops tax", detail: "b drops tax" },
       { severity: "medium" as const, file: "a.js", line: 1, title: "Race", detail: "unsynchronised" },

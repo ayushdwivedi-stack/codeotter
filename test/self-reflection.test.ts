@@ -1,5 +1,4 @@
-// Self-reflection: a second model pass scores findings 0-10; low scores are dropped, the rest ordered by score.
-// Runs the real blocks from server.ts with a stubbed model.
+// The self-reflection pass over findings.
 import assert from "node:assert";
 import { serverBlocks } from "./helpers/server-blocks.ts";
 import { test } from "node:test";

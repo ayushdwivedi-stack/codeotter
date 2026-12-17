@@ -1,5 +1,4 @@
-// Accepted suggestions: a suggestion counts as applied when its code is at the new head and was not at the previously
-// reviewed commit. Runs the real <accepted> block from server.ts.
+// Accepted suggestions.
 import assert from "node:assert";
 import { serverBlock, serverSource } from "./helpers/server-blocks.ts";
 import { test } from "node:test";
@@ -37,7 +36,6 @@ assert.deepStrictEqual(acceptedSuggestions(findings, new Map(), after), [], "pre
 assert.deepStrictEqual(acceptedSuggestions(null, before, after), []);
 ctx.diagnostic("only suggestions applied since the last review count");
 
-// headFileTexts reads the previous commit when given a ref.
 const hf = serverSource.slice(serverSource.indexOf("async function headFileTexts("), serverSource.indexOf("\n}\n", serverSource.indexOf("async function headFileTexts(")) + 3);
 const refs: string[] = [];
 const headFileTexts = new Function("REPO_RE", "repoOf", "isForgeRepo", "forgeApi", "ghAsync", `${hf}; return headFileTexts;`)(

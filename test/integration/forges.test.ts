@@ -1,6 +1,4 @@
-// End-to-end integration tests. Only disposable Forgejo/PocketBase data is written.
-// Requires Docker, a built web/, and .pb/pocketbase[.exe] (or TEST_PB_BIN).
-// --serve keeps the fixture running for browser QA after assertions pass.
+// End-to-end run against a disposable Forgejo or Gitea.
 import assert from "node:assert/strict";
 import http from "node:http";
 import { execFileSync, spawn } from "node:child_process";
@@ -14,7 +12,6 @@ import { test } from "node:test";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { AddressInfo } from "node:net";
 
-// Request options for the JSON helper, and the JSON replies the suite reads (forge API, PocketBase, CodeOtter).
 type JsonOptions = { method?: string; body?: unknown; headers?: Record<string, string> };
 type Proc = ChildProcess & { testOutput: () => string };
 type Row = { id: string; toggle?: boolean; settings: { values: Record<string, unknown> } };
@@ -41,7 +38,6 @@ type ForgePr = { number: number; body: string; head: { sha: string } };
 type Sha = { sha: string };
 type OAuthApp = { client_id: string; client_secret: string };
 
-// A separate installation root for the server under test: core/ and package.json copied, dependencies linked.
 function installCopy(to: string) {
   const root = resolve(import.meta.dirname, "..", "..");
   cpSync(join(root, "core"), join(to, "core"), { recursive: true });
@@ -100,7 +96,6 @@ async function cleanup() {
   if (server) await new Promise((r) => server.close(r));
   for (const name of extraContainers) execFileSync("docker", ["rm", "-f", name], { stdio: "ignore", windowsHide: true });
   if (dockerStarted) execFileSync("docker", ["rm", "-f", container], { stdio: "ignore", windowsHide: true });
-  // dir is an absolute directory created by mkdtemp for this run only.
   if (!dir.startsWith(join(tmpdir(), `codeotter-${provider}-test-`))) throw new Error("Unsafe cleanup path");
   rmSync(dir, { recursive: true, force: true });
 }
@@ -114,7 +109,7 @@ try {
   execFileSync("docker", ["run", "--detach", "--rm", "--name", container, "-p", `127.0.0.1:${fp}:3000`,
     "-e", `${envPrefix}__security__INSTALL_LOCK=true`, "-e", `${envPrefix}__database__DB_TYPE=sqlite3`,
     "-e", `${envPrefix}__server__ROOT_URL=${forge}/`, "-e", `${envPrefix}__service__DISABLE_REGISTRATION=true`,
-    "-e", `${envPrefix}__api__MAX_RESPONSE_ITEMS=2`, // force pagination, even when client requests 50
+    "-e", `${envPrefix}__api__MAX_RESPONSE_ITEMS=2`,
     image], { stdio: "pipe", windowsHide: true });
   dockerStarted = true;
   await ready(`${forge}/api/v1/version`);
@@ -167,7 +162,6 @@ try {
     }
     const asked = input.messages?.[0]?.content || "";
     prompts.push(asked);
-    // The self-check pass scores the review's findings; everything else gets the review.
     if (asked.startsWith("You are checking another reviewer's findings")) {
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ scores: [{ index: 0, score: 9, why: "subtraction instead of addition" }] }) } }] })); return;
     }
@@ -185,7 +179,6 @@ try {
   await ready(`${pb}/api/health`);
   installCopy(dir);
   cpSync(join(root, "web", "dist"), join(dir, "web", "dist"), { recursive: true });
-  // Never invoke the real GitHub CLI or inspect a real checkout during this suite.
   const preload = join(dir, "github-fixture.ts");
   const githubPr = { number: 7, url: "https://github.com/reviewer/sample/pull/7", title: "GitHub fixture PR", body: "Independent GitHub review", author: { login: "github-reviewer" }, baseRefName: "main", headRefName: "fix", headRefOid: "a".repeat(40), additions: 3, deletions: 0, changedFiles: 1, files: [{ path: "math.js", additions: 3, deletions: 0 }], commits: [], state: "OPEN" };
   writeFileSync(preload, `import cp from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module';
@@ -241,7 +234,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   assert.equal(item.id, `${provider}~reviewer/sample`);
   assert.match(item.meta, /AGENTS.md/); assert.match(item.meta, /CLAUDE.md/);
   assert.equal(repositorySettings.sections[0].fields.find((f) => f.key === "add")?.options.length, 2);
-  // per-repository review settings live on Repository settings; a save sends only what changes
   await api(`/api/settings/repo?org=${scope}&repo=${encodeURIComponent(item.id)}`, { repo: { postScores: true, postReview: true } });
   const ghBoard = await api<Board>("/api/reviews?org=reviewer");
   assert.equal(ghBoard.open.length, 1); assert.equal(ghBoard.open[0].url, githubPr.url);
@@ -251,13 +243,11 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   log("same-named GitHub/Forgejo repositories stay distinct; discovery paginates; guides detected");
 
   const adminAuth = await json<{ token: string }>(`${pb}/api/collections/_superusers/auth-with-password`, { method: "POST", body: { identity: "admin@example.test", password: pbPassword } });
-  // Configure a deterministic local model directly in the isolated store.
   await json(`${pb}/api/collections/settings/records`, { method: "POST", headers: { authorization: adminAuth.token }, body: { key: "llm", value: { provider: "custom", model: "fixture", baseUrl: `http://127.0.0.1:${mp}/v1`, apiKey: "fixture" } } });
   const review = await api<Score>(`/api/score?pr=${encodeURIComponent(prUrl)}&org=${scope}`);
   assert.equal(review.pr.files.length, 3); assert.equal(review.pr.commits.length, 3);
   assert.equal(review.linkedIssues[0].number, issue.number);
   assert.equal(review.review.scores.quality, 60);
-  // This server is plain HTTP, so the head is not fetched: the agent reviews the diff and the transcript says why.
   assert.match(review.transcript[0].note || "", /Repository files unavailable: Refusing a non-HTTPS/); assert.deepEqual(review.transcript[0].tools, ["submit_review"]);
   assert.equal(review.transcript.at(-1)?.type, "end");
   assert.deepEqual(review.commentsPosted, ["scores", "review", "inline suggestions (1)"]);
@@ -278,7 +268,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   await api(`/api/settings/git`, { [provider]: { url: forge, token: token.sha1 } });
   const before = review.headSha;
   await file("fourth.js", "export const fourth = true;\n", { branch: "fix-arithmetic" });
-  // Forgejo updates pull-request commit metadata asynchronously after a push.
   for (let attempt = 0; attempt < 40; attempt++) {
     const latest = await fj<ForgePr>(`repos/reviewer/sample/pulls/${pr.number}`);
     const commits = await fj<Sha[]>(`repos/reviewer/sample/pulls/${pr.number}/commits`);
@@ -293,10 +282,8 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   assert.equal(incremental.pr.files.length, 4);
   log("invalid credentials fail visibly; re-review refreshes head SHA, files and new commits");
 
-  // Self-check ran on the review's finding and kept it with the model's score.
   assert(prompts.some((p) => p.startsWith("You are checking another reviewer's findings") && p.includes("Addition subtracts")));
   assert.equal(incremental.review.findings[0].confidence, 0.9);
-  // Applying CodeOtter's suggestion and re-reviewing records it as an accepted fix for the repository.
   const mathFile = await fj<Sha>("repos/reviewer/sample/contents/math.js?ref=fix-arithmetic");
   const beforeFix = (await fj<ForgePr>(`repos/reviewer/sample/pulls/${pr.number}`)).head.sha;
   await fj("repos/reviewer/sample/contents/math.js", { method: "PUT", body: { content: Buffer.from("export function add(a, b) {\n  return a + b;\n}\n").toString("base64"), sha: mathFile.sha, branch: "fix-arithmetic" } });
@@ -314,7 +301,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   assert(prompts.at(-2)?.includes("Fixes this team accepted from earlier reviews") || prompts.at(-1)?.includes("Fixes this team accepted from earlier reviews"));
   log("self-check scores findings; an applied suggestion becomes an accepted fix used by later reviews");
 
-  // Tools: Describe runs, posts an upserted comment, and writes its block into the PR body keeping the author's text.
   const toolList = await api<{ id: string; apply?: string }[]>(`/api/tools?org=${scope}`);
   assert.deepEqual(toolList.map((t) => t.id), ["describe", "ask", "improve", "docs", "changelog"]);
   assert.equal(toolList.find((t) => t.id === "describe")?.apply, "Update PR description");
@@ -332,9 +318,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   await assert.rejects(api(`/api/tools?org=reviewer`, { prUrl, tool: "describe", action: "run" }), /outside the active organization/);
   log("tools: describe runs, comment upserts, PR description block replaces itself, org scope enforced");
 
-  // PR comment commands: a collaborator's /describe gets an eyes reaction, re-runs Describe and upserts its comment; a failing
-  // /ask (the fixture never answers questions) is replied to on the PR.
-  // commands are a per-repository setting; this repository already has its own Repository settings (saved above)
   await api(`/api/settings/repo?org=${scope}&repo=${encodeURIComponent(`${provider}~reviewer/sample`)}`, { repo: { commands: true } });
   const describePrompts = () => prompts.filter((p) => p.startsWith("Write the description of this pull request")).length;
   const describedBefore = describePrompts();
@@ -370,8 +353,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   await json(`${pb}/api/collections/settings/records/${typedSetting.id}`, { method: "PATCH", headers: { authorization: adminAuth.token }, body: { value: { provider: "none" } } });
   log("both review engines run; System One owns scores, blast radius and gates");
 
-  // Related repositories: no code search API, so a cached clone of each one's default branch and git grep. `second` uses
-  // add() on main and on a branch that must not be searched; `third` is deleted on the server and fails alone.
   const shop = (path: string, content: string, more: Record<string, unknown> = {}) => fj(`repos/reviewer/second/contents/${path}`, { method: "POST", body: { content: Buffer.from(content).toString("base64"), ...more } });
   await shop("shop/total.js", "import { add } from 'sample';\nexport const total = add(2, 3);\n");
   await shop("draft.js", "add(9, 9);\n", { new_branch: "draft", branch: "main" });
@@ -411,7 +392,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   assert.match(bad.headers.get("location") ?? "", /login_error/);
   log("cross-forge/org writes, unknown origins, cross-site requests, host reassignment and OAuth state tampering rejected");
 
-  // Browser-equivalent redirects/forms exercise real Forgejo -> real PocketBase OAuth.
   const jars = new Map<string, Map<string, string>>();
   async function visit(url: string, options: Omit<RequestInit, "headers"> & { headers?: Record<string, string> } = {}): Promise<{ r: Response; text: string; url: string }> {
     const origin = new URL(url).origin;
@@ -463,10 +443,8 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   assert.equal(ghReview.pr.url, githubPr.url); assert.equal(ghReview.review.scores.quality, 60);
   assert.equal((await api<Board>("/api/reviews?org=reviewer")).reviewed[0].pr.url, githubPr.url);
   assert((await api<Board>(`/api/reviews?org=${scope}`)).reviewed.every((r) => r.pr.url.startsWith(forge)));
-  // The real PocketBase GitHub provider talks to a local OAuth fixture, never GitHub.
   const collection = await json<{ oauth2: { providers: { name: string }[] } }>(`${pb}/api/collections/users`, { headers: { authorization: adminAuth.token } });
   await json(`${pb}/api/collections/users`, { method: "PATCH", headers: { authorization: adminAuth.token }, body: { oauth2: { ...collection.oauth2, providers: collection.oauth2.providers.map((p) => p.name === "github" ? { ...p, authURL: `http://127.0.0.1:${mp}/github/authorize`, tokenURL: `http://127.0.0.1:${mp}/github/token`, userInfoURL: `http://127.0.0.1:${mp}/github/user` } : p) } } });
-  // After the owner, a sign-in needs an invite (Manage accounts).
   await api("/api/settings/accounts", { invite: { login: "github-reviewer", provider: "github", role: "admin" } });
   const githubFlow = await visit(`${app}/api/auth/start?provider=github`);
   await visit(JSON.parse(githubFlow.text).url);
@@ -483,7 +461,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
   log("Forgejo-only sign-in remains available when GitHub OAuth is disabled");
 
   if (provider === "gitea") {
-    // Real servers with the same owner/repo/PR numbers must never share credentials or data.
     const otherPort = await port(), other = `http://127.0.0.1:${otherPort}`;
     const otherContainer = `${container}-forgejo`;
     execFileSync("docker", ["run", "--detach", "--rm", "--name", otherContainer, "-p", `127.0.0.1:${otherPort}:3000`,
@@ -515,7 +492,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
     const otherOAuth = await otherApi<OAuthApp>("user/applications/oauth2", { method: "POST", body: { name: "Independent Forgejo login", redirect_uris: [`${app}/auth/callback`], confidential_client: true } });
     await api("/api/settings/oauth", { forgejooauth: { enabled: true, clientId: otherOAuth.client_id, clientSecret: otherOAuth.client_secret } });
     assert.deepEqual((await api<Login>("/api/login")).providers.map((p) => p.id), ["github", "forgejo", "gitea"]);
-    // a later sign-in needs an invite for that provider and username
     await api("/api/settings/accounts", { invite: { login: "reviewer", provider: "forgejo", role: "admin" } });
     appCookie = await oauthLogin("forgejo", other);
     const otherMe = await api<Me>("/api/me");
@@ -526,7 +502,6 @@ const spawn=cp.spawn; cp.spawn=(bin,args,opts)=>{if(bin!=='gh')return spawn(bin,
     await api("/api/settings/oauth", { forgejooauth: { enabled: false } });
     await assert.rejects(api("/api/settings/git", { forgejo: { url: "http://127.0.0.1:1" } }));
     assert.deepEqual((await api<Login>("/api/login")).providers.map((p) => p.id), ["github", "gitea"]);
-    // Leave all providers enabled for optional browser QA.
     await api("/api/settings/oauth", { forgejooauth: { enabled: true, clientId: otherOAuth.client_id, clientSecret: otherOAuth.client_secret } });
     log("All three providers coexist: independent tokens, repositories, reviews, OAuth identities and provider toggles");
   }

@@ -1,6 +1,4 @@
-// Guards that every request passes through: PR URL parsing, repository scope, account roles and the gate, the
-// PocketBase filter guard, provider error mapping and the file store. Runs the real blocks from core/server.ts with
-// storage, fetch and the sidecar stubbed, so nothing leaves the machine.
+// Request guards, storage guards and provider errors.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +33,6 @@ const FORGE_IDS = Object.keys(FORGES);
 const FORGE_API = Object.fromEntries(FORGE_IDS.map((id) => [id, makeForge(id, FORGES[id] as ForgeConfig)]));
 const { OWNER_RE, REPO_RE, parsePrUrl, validPrUrl, cleanRepo, prUrlFor } = new Function("FORGES", "FORGE_IDS", "FORGE_API", `${serverBlocks("repo-id", "pr-url")}; return { OWNER_RE, REPO_RE, parsePrUrl, validPrUrl, cleanRepo, prUrlFor };`)(FORGES, FORGE_IDS, FORGE_API) as RepoIds;
 
-// Owner and repository ids are what reaches gh argv and the forge API path.
 for (const ok of ["acme", "acme-corp", "a.b_c", "forgejo~acme"]) assert.ok(OWNER_RE.test(ok), ok);
 for (const bad of ["", "-acme", "acme/x", "acme;rm", "acme x", "http://acme", "forgejo~"]) assert.ok(!OWNER_RE.test(bad), bad);
 for (const ok of ["acme/shop", "gitea~acme/shop", "a.b/c-d_e"]) assert.ok(REPO_RE.test(ok), ok);
@@ -71,7 +68,6 @@ assert.equal(cleanRepo("acme/shop", "forgejo~acme"), "forgejo~acme/shop");
 assert.equal(cleanRepo(" acme/shop "), "acme/shop");
 ctx.diagnostic("repository input is normalised to its provider-prefixed id");
 
-// Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: their own URL shapes, the same id rules.
 for (const ok of ["bitbucket~team/app", "bitbucketdc~PROJ/app", "azure~contoso/Web Shop/shop-api", "azure~contoso/p/r"]) assert.ok(REPO_RE.test(ok), ok);
 for (const bad of ["azure~contoso/p", "azure~contoso/p/r/x", "azure~contoso/ p/r", "azure~contoso/p/r ", "azure~contoso/../r", "bitbucket~team/app/x", "azure~con toso/p/r"]) assert.ok(!REPO_RE.test(bad), bad);
 for (const ok of ["bitbucket~team", "bitbucketdc~PROJ", "azure~contoso"]) assert.ok(OWNER_RE.test(ok), ok);
@@ -99,7 +95,6 @@ assert.equal(cleanRepo("app", "bitbucket~team"), "bitbucket~team/app", "a bare n
 assert.equal(cleanRepo("x/y/z", "bitbucket~team"), "x/y/z", "anything else is left for the caller to refuse");
 ctx.diagnostic("Bitbucket, Bitbucket Data Center and Azure DevOps URLs map to one id each, and back");
 
-// Scope: every page is scoped to the active organization; a repository outside it is refused server-side.
 const { requestOrg, checkRepoScope } = new Function("OWNER_RE", "REPO_RE", "isForgeRepo", "forgeUrl", `${serverBlocks("scope")}; return { requestOrg, checkRepoScope };`)(
   OWNER_RE, REPO_RE, (r: string) => /^(forgejo|gitea)~/.test(r), (r: string) => (r.startsWith("forgejo~") ? FORGES.forgejo.url : r.startsWith("gitea~") ? FORGES.gitea.url : "https://github.com"),
 ) as Scope;
@@ -114,14 +109,12 @@ assert.throws(() => checkRepoScope("gitea~acme/shop", "gitea~acme"), /Invalid re
 assert.throws(() => checkRepoScope("acme", "acme"), /Invalid repository/);
 ctx.diagnostic("repositories outside the active organization or on an unconfigured provider are refused");
 
-// PocketBase filters are strings: a quote in the value must not reach them.
 const { pbFilterEq } = new Function(`${serverBlocks("pb-filter")}; return { pbFilterEq };`)() as { pbFilterEq: (field: string, value: string) => string };
 assert.equal(pbFilterEq("url", "https://github.com/acme/shop/pull/7"), encodeURIComponent('url="https://github.com/acme/shop/pull/7"'));
 assert.throws(() => pbFilterEq("url", 'x"||url!="'), /Invalid url/);
 assert.throws(() => pbFilterEq("key", "a\\b"), /Invalid key/);
 ctx.diagnostic("filter values with quotes or backslashes are rejected before PocketBase sees them");
 
-// Roles and the gate, with PocketBase answering through stubs. gate(token, level) decides; a refusal carries the 403 body.
 const loadRoles = ({ pbUrl, users = [], refresh = null, recovery = false }: { pbUrl: string; users?: Account[]; refresh?: { token: string; record: Account } | null; recovery?: boolean }) => {
   const calls: { setRole: [string, string][] } = { setRole: [] };
   const store = {
@@ -154,21 +147,18 @@ const loadRoles = ({ pbUrl, users = [], refresh = null, recovery = false }: { pb
 ctx.diagnostic("owner may do everything, admin everything but owner pages, nobody else gets settings");
 
 {
-  // bootstrap: no account yet, anonymous counts as owner
   const { gate } = loadRoles({ pbUrl: "http://pb", users: [] });
   const r = await gate(undefined, "owner");
   assert.equal(r.ok, true);
   assert.equal(r.refusal, undefined);
 }
 {
-  // once an account exists, anonymous is refused with login:true
   const { gate } = loadRoles({ pbUrl: "http://pb", users: [{ id: "u1", role: "owner" }] });
   const r = await gate(undefined);
   assert.equal(r.ok, false);
   assert.deepEqual(r.refusal, { error: "Sign in to continue", login: true });
 }
 {
-  // a signed-in admin is refused owner pages with login:false
   const { gate } = loadRoles({ pbUrl: "http://pb", users: [{ id: "u1", role: "owner" }, { id: "u2", role: "admin" }], refresh: { token: "t2", record: { id: "u2", role: "admin", email: "a@x" } } });
   const r = await gate("t2", "owner");
   assert.equal(r.ok, false);
@@ -177,8 +167,6 @@ ctx.diagnostic("owner may do everything, admin everything but owner pages, nobod
   assert.equal((await gate("t2", "admin")).ok, true);
 }
 {
-  // roles are given only at sign-in (/auth/callback; the first account becomes owner there, see accounts.test.ts):
-  // a request with a role-less session is anonymous and never admits, even before any owner exists
   const first = loadRoles({ pbUrl: "http://pb", users: [], refresh: { token: "t1", record: { id: "u1", role: "" } } });
   assert.equal(await first.currentUser("t1"), null);
   assert.deepEqual(first.calls.setRole, []);
@@ -187,21 +175,17 @@ ctx.diagnostic("owner may do everything, admin everything but owner pages, nobod
   assert.deepEqual(second.calls.setRole, []);
 }
 {
-  // an expired token is anonymous; recovery mode makes anonymous owner again
   const { gate } = loadRoles({ pbUrl: "http://pb", users: [{ id: "u1", role: "owner" }], refresh: null });
   assert.equal((await gate("stale")).ok, false);
   const rec = loadRoles({ pbUrl: "http://pb", users: [{ id: "u1", role: "owner" }], refresh: null, recovery: true });
   assert.equal((await rec.gate(undefined, "owner")).ok, true);
 }
 {
-  // file storage has no accounts: the single operator is owner
   const { gate } = loadRoles({ pbUrl: "" });
   assert.equal((await gate("whatever", "owner")).ok, true);
 }
 ctx.diagnostic("gate: bootstrap owner, 403 with login flag once an account exists, first sign-in is owner, recovery mode");
 
-// Provider error mapping: a 200 with no text, an {error} body or a non-JSON body must name the problem, not throw a TypeError.
-// The real askModel with fetch stubbed; the provider's circuit breaker is reset between calls.
 const askHome = mkdtempSync(join(tmpdir(), "codeotter-ask-"));
 process.env.CODEOTTER_HOME = askHome;
 const { askModel } = await import("../core/models.ts");
@@ -228,8 +212,6 @@ assert.equal(await loadAsk(() => anthropicStream("ok"))("p", anthropic), "ok");
 await assert.rejects(loadAsk(() => anthropicStream("", undefined, "refusal"))("p", anthropic), /refus|declined/i);
 await assert.rejects(loadAsk(() => anthropicStream(""))("p", anthropic), /Anthropic returned no text/);
 
-// A server that does not answer: fetch rejects with the bare "fetch failed" and the reason on its cause. The error names the provider,
-// the address, the reason and the next step, and has no cause of its own (the web reply would append it). Other rejections pass through.
 const loadAskFetch = asked;
 const systemError = (code: string, message: string) => Object.assign(new Error(message), { code });
 const fetchFailed = (cause?: unknown) => async (): Promise<Response> => { throw new TypeError("fetch failed", cause === undefined ? undefined : { cause }); };
@@ -241,30 +223,21 @@ const messageOf = (fetch: () => Promise<Response>, config: Record<string, unknow
   });
 const refused = fetchFailed(systemError("ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:11434"));
 const ollama = { provider: "ollama", model: "qwen2.5-coder:latest", apiKey: "", baseUrl: "http://localhost:11434/v1" };
-// U1: Ollama not running
 assert.equal(await messageOf(refused, ollama), 'Cannot connect to Ollama (local) at http://localhost:11434/v1: connection refused. Is Ollama running? Start it with "ollama serve", or check the address.');
-// U2: a dual-stack localhost puts the code only on the AggregateError's members
 const dualStack = new AggregateError([systemError("ECONNREFUSED", "connect ECONNREFUSED ::1:11434"), systemError("ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:11434")]);
 assert.match(await messageOf(fetchFailed(dualStack), ollama), /^Cannot connect to Ollama \(local\) at http:\/\/localhost:11434\/v1: connection refused\. Is Ollama running\?/);
-// U3: an unknown host, with the trailing slash of the saved base URL removed
 assert.equal(await messageOf(fetchFailed(systemError("ENOTFOUND", "getaddrinfo ENOTFOUND api.example.com")), c), "Cannot connect to OpenAI (ChatGPT) at https://api.example.com/v1: host not found. Check the base URL and the network connection.");
-// U4: the Messages route
 assert.equal(await messageOf(refused, anthropic), "Cannot connect to Anthropic at https://api.anthropic.com: connection refused. Check the base URL and the network connection.");
-// U5: a timeout and a URL error are not "fetch failed": the same error object comes out
 for (const thrown of [new DOMException("The operation was aborted due to timeout", "TimeoutError"), new TypeError("Failed to parse URL from x")]) {
   await assert.rejects(loadAskFetch(async () => { throw thrown; })("p", c), (e: unknown) => { assert.equal(e, thrown); return true; });
 }
-// U6: a custom endpoint on this machine
 assert.equal(await messageOf(refused, { provider: "custom", model: "m", apiKey: "", baseUrl: "http://127.0.0.1:1234/v1" }), `Cannot connect to ${PROVIDERS.custom.label} at http://127.0.0.1:1234/v1: connection refused. Start the model server, or check the base URL.`);
-// U7: the other reasons: another code is shown as it is, then the cause's message, then "no response"
 for (const [cause, why] of [
   [systemError("EAI_AGAIN", "getaddrinfo EAI_AGAIN api.example.com"), "host not found"],
   [systemError("ETIMEDOUT", "connect ETIMEDOUT"), "ETIMEDOUT"],
   [new Error("bad port"), "bad port"],
   [undefined, "no response"],
 ] as const) assert.equal(await messageOf(fetchFailed(cause), c), `Cannot connect to OpenAI (ChatGPT) at https://api.example.com/v1: ${why}. Check the base URL and the network connection.`);
-// U9: the server was reached but did not answer in time (undici's 300 s headers timeout) or closed the connection: the same error object comes out.
-// undici's connect timeout is still a connection failure.
 for (const code of ["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET"]) {
   const thrown = new TypeError("fetch failed", { cause: systemError(code, code) });
   await assert.rejects(loadAskFetch(async () => { throw thrown; })("p", c), (e: unknown) => { assert.equal(e, thrown); return true; });
@@ -274,7 +247,6 @@ ctx.diagnostic("a server that does not answer: the error names the provider, the
 rmSync(askHome, { recursive: true, force: true });
 ctx.diagnostic("provider answers without text are reported with the provider's message, never as a TypeError");
 
-// File store: atomic writes and unreadable score files are skipped rather than taking the board down.
 const home = mkdtempSync(join(tmpdir(), "codeotter-guards-"));
 const SCORES = join(home, "scores");
 const CONFIG = join(home, "config.json");
@@ -299,7 +271,6 @@ try {
   assert.deepEqual(await fileStore.get("https://github.com/acme/shop/pull/2"), review(2, "2026-02-01T00:00:00Z"));
   ctx.diagnostic("unreadable or malformed score files are skipped with a warning; writes leave no temp files");
 
-  // concurrent setSetting calls do not lose each other's keys
   await Promise.all([fileStore.setSetting("a", 1), fileStore.setSetting("b", 2), fileStore.setSetting("c", 3)]);
   assert.deepEqual(JSON.parse(readFileSync(CONFIG, "utf8")), { a: 1, b: 2, c: 3 });
   assert.equal(await fileStore.getSetting("b"), 2);

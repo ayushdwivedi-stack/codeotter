@@ -1,6 +1,4 @@
-// The release check and the codeotter.io links. The update notice opens a codeotter.io page tagged utm_source=app; the check itself is
-// unchanged: one request to the GitHub API at most every 6 hours, off with CODEOTTER_UPDATE_CHECK=0. A temp CODEOTTER_HOME and a stubbed fetch.
-// Every codeotter.io and docs.codeotter.io URL in core/ and web/src/ carries utm_source=app.
+// The release check and codeotter.io links.
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

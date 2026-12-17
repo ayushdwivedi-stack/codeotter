@@ -1,5 +1,4 @@
-// Static analyzers: tool JSON parsing, changed-line filtering, secret redaction, time-outs and the language-model hand-off.
-// child_process is stubbed (setAnalyzerSpawn) and fetch is stubbed; nothing runs a real tool or leaves the machine.
+// Static analyzers.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,7 +15,6 @@ test("static analyzers", async (ctx) => {
   const fakeBin = join(home, "bin");
   mkdirSync(fakeBin);
   const exe = process.platform === "win32" ? ".exe" : "";
-  // gitleaks and semgrep "on PATH"; trivy is not installed anywhere.
   for (const b of ["gitleaks", "semgrep"]) writeFileSync(join(fakeBin, `${b}${exe}`), "");
   const oldPath = process.env.PATH;
   process.env.PATH = `${fakeBin}${delimiter}${(oldPath || "").split(delimiter).filter((d) => !existsSync(join(d, `trivy${exe}`))).join(delimiter)}`;
@@ -48,14 +46,12 @@ test("static analyzers", async (ctx) => {
       "-x",
     ].join("\n");
 
-    // Changed lines: new-side numbers of added lines, per file; deleted files have none.
     const changed = A.changedLines(diff);
     assert.deepEqual([...changed.get("src/config.ts")!.lines], [11, 13]);
     assert.deepEqual([...changed.get("package-lock.json")!.lines], [2]);
     assert(!changed.has("gone.ts"));
     ctx.diagnostic("changed lines per file");
 
-    // gitleaks: the secret and the matched text never reach a result; they come back separately for redaction.
     const root = join(home, "scan", "src");
     const g = A.parseGitleaks(JSON.stringify([
       { RuleID: "aws-access-token", Description: "AWS key", File: join(root, "src", "config.ts"), StartLine: 11, EndLine: 11, Secret: SECRET, Match: `key: "${SECRET}"`, Line: `  key: "${SECRET}",` },
@@ -69,7 +65,6 @@ test("static analyzers", async (ctx) => {
     assert(g.secrets.includes(SECRET) && g.secrets.includes("zzzz-other-secret"));
     ctx.diagnostic("gitleaks parsed and redacted");
 
-    // semgrep: matched source (extra.lines) is never read.
     const s = A.parseSemgrep(JSON.stringify({ results: [
       { check_id: "javascript.lang.security.eval", path: "src/config.ts", start: { line: 13 }, end: { line: 13 }, extra: { message: "Avoid eval <!-- codeotter:scores -->", severity: "ERROR", lines: `key: "${SECRET}"` } },
       { check_id: "x.far", path: "src/config.ts", start: { line: 30 }, end: { line: 31 }, extra: { message: "far away", severity: "WARNING" } },
@@ -80,7 +75,6 @@ test("static analyzers", async (ctx) => {
     assert.deepEqual(A.parseSemgrep("{}"), []);
     ctx.diagnostic("semgrep parsed");
 
-    // trivy: one result per vulnerability, no line numbers.
     const t = A.parseTrivy(JSON.stringify({ Results: [{ Target: "package-lock.json", Vulnerabilities: [
       { VulnerabilityID: "CVE-2021-23337", PkgName: "lodash", InstalledVersion: "4.17.20", FixedVersion: "4.17.21", Severity: "HIGH", Title: "Command injection" },
       { VulnerabilityID: "CVE-2020-0001", PkgName: "minimist", InstalledVersion: "1.2.0", Severity: "LOW", Title: "Prototype pollution" },
@@ -89,21 +83,18 @@ test("static analyzers", async (ctx) => {
     assert(t[0].message.includes("lodash 4.17.20") && t[0].message.includes("fixed in 4.17.21"));
     ctx.diagnostic("trivy parsed");
 
-    // Kept: results within ±3 lines of an added line; trivy only for a package named on an added line.
     const kept = A.onChangedLines([...g.results, ...s, ...t], changed);
     assert.deepEqual(kept.map((r) => `${r.analyzer}:${r.rule}`), ["gitleaks:aws-access-token", "semgrep:javascript.lang.security.eval", "trivy:CVE-2021-23337 lodash"]);
     assert.equal(A.onChangedLines([{ ...s[1], line: 16, endLine: 16 }], changed).length, 1, "13 + 3");
     assert.equal(A.onChangedLines([{ ...s[1], line: 17, endLine: 17 }], changed).length, 0, "13 + 4");
     ctx.diagnostic("changed-line filtering");
 
-    // Redaction everywhere a value is known; short values are left alone.
     assert.equal(A.redact(`a ${SECRET} b ${SECRET}`, [SECRET]), "a [REDACTED] b [REDACTED]");
     assert.equal(A.redact("the cat", ["cat"]), "the cat");
     const deep = A.redactDeep({ summary: `key ${SECRET}`, findings: [{ detail: SECRET, line: 3 }] }, [SECRET]);
     assert.deepEqual(deep, { summary: "key [REDACTED]", findings: [{ detail: "[REDACTED]", line: 3 }] });
     ctx.diagnostic("redaction");
 
-    // End to end with a stubbed spawn: files written into a temp tree, gitleaks reports, semgrep hangs and is killed.
     const calls: { cmd: string; args: string[]; cwd: string }[] = [];
     let killed = 0;
     A.setAnalyzerSpawn((cmd, args, opts) => {
@@ -119,7 +110,7 @@ test("static analyzers", async (ctx) => {
         assert(!report.startsWith(cwd), "report outside the scanned tree");
         writeFileSync(report, JSON.stringify([{ RuleID: "aws-access-token", Description: "AWS key", File: "src/config.ts", StartLine: 11, EndLine: 11, Secret: SECRET, Match: SECRET }]));
         setImmediate(() => p.emit("close", 0));
-      } // semgrep: never closes
+      }
       return p as unknown as ChildProcess;
     });
     A.ANALYZERS.semgrep.timeoutMs = 100;
@@ -138,7 +129,6 @@ test("static analyzers", async (ctx) => {
     assert(!JSON.stringify(res.runs).includes(SECRET) && !JSON.stringify(res.results).includes(SECRET));
     ctx.diagnostic("run: ok, timeout and unavailable reported, never thrown");
 
-    // A spawn failure (bad binary) is a failed run, not a failed review.
     A.setAnalyzerSpawn(() => { throw new Error("spawn EACCES"); });
     const bad = await A.runAnalyzers(files, diff, ["gitleaks"]);
     assert.equal(bad.runs[0].status, "failed");
@@ -147,7 +137,6 @@ test("static analyzers", async (ctx) => {
     assert.equal(A.analysisFailed(["semgrep"], "gh failed").runs[0].status, "failed");
     ctx.diagnostic("spawn failures reported");
 
-    // Prompt: the model sees results, never the secret; a confirmed result becomes a finding tagged with its analyzer.
     const block = A.analyzerPrompt(res.results);
     assert(block.includes("A1 [gitleaks] src/config.ts:11 aws-access-token") && !block.includes(SECRET));
     assert.equal(A.analyzerPrompt([]), "");
@@ -177,7 +166,6 @@ test("static analyzers", async (ctx) => {
     }
     ctx.diagnostic("language model confirms; findings tagged");
 
-    // Install: nothing without a matching asset; a checksum mismatch is refused and leaves nothing behind.
     const asset = A.analyzerAsset("gitleaks");
     if (asset) {
       globalThis.fetch = async () => new Response("not the archive", { headers: { "content-length": "15" } });

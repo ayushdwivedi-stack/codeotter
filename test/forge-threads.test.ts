@@ -1,7 +1,4 @@
-// Review threads under inline comments on the forge adapters (core/forges.ts): reviewThreads grouping and replyInThread
-// request shapes for Forgejo/Gitea, Azure DevOps, Bitbucket Data Center and Bitbucket Cloud; their webhooks marking replies
-// `inThread`; and a reply on each of the last three going webhook -> queue -> model -> reply through the real
-// <pr-events>, <webhooks> and <thread-replies> blocks. A temp CODEOTTER_HOME, fetch stubbed; nothing leaves the machine.
+// Review threads on the forge adapters.
 import assert from "node:assert/strict";
 import { createHmac, timingSafeEqual, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -54,7 +51,6 @@ test("Forge review threads and replies", async (ctx) => {
   const AZ_REPO = "azure~contoso/Web Shop/api", DC_REPO = "bitbucketdc~PROJ/app", BB_REPO = "bitbucket~team/app";
 
   try {
-    // Forgejo / Gitea (#68): no reply-to link, so comments group by file and line across reviews
     {
       const c = (id: number, login: string, extra: Body) => ({ id, body: `c${id}`, user: { id: login === "otter" ? 1 : 7, login }, created_at: t0, diff_hunk: "@@ +1,3 @@", ...extra });
       reset([
@@ -68,8 +64,8 @@ test("Forge review threads and replies", async (ctx) => {
           c(4, "dev", { path: "src/old.js", position: 0, original_position: 5, created_at: "2026-11-20T10:00:00Z" }),
           c(3, "dev", { path: "src/cart.js", position: 3, created_at: "2026-11-20T10:00:00Z" }),
           c(5, "dev", { path: "src/cart.js", position: 3, created_at: "2026-11-20T10:00:00Z" }),
-          c(6, "dev", { position: 3 }), // no path
-          c(7, "dev", { path: "src/x.js" }), // no line
+          c(6, "dev", { position: 3 }),
+          c(7, "dev", { path: "src/x.js" }),
         ]],
         ["GET", `${GT}/reviews/13/comments`, () => { throw new Error("a pending review is not read"); }],
       ]);
@@ -90,11 +86,10 @@ test("Forge review threads and replies", async (ctx) => {
       ctx.diagnostic("Gitea/Forgejo: reviewThreads groups review comments by file and line; replyInThread posts on the same line");
     }
 
-    // Azure DevOps: threads with a threadContext; ids "<thread>:<comment>"
     {
       const ac = (id: number, extra: Body) => ({ id, parentCommentId: 1, content: `c${id}`, publishedDate: "2026-11-20T10:00:00Z", author: { id: "u-dev", uniqueName: "dev@contoso.com" }, ...extra });
       reset([["GET", `${G}/pullRequests/31/threads?`, () => ({ value: [
-        { id: 70, comments: [ac(1, { parentCommentId: 0, content: "<!-- codeotter:scores -->" })] }, // a PR-level thread
+        { id: 70, comments: [ac(1, { parentCommentId: 0, content: "<!-- codeotter:scores -->" })] },
         { id: 80, status: "active", threadContext: { filePath: "/src/tax.js", rightFileStart: { line: 2, offset: 1 }, rightFileEnd: { line: 4, offset: 1 } }, comments: [
           ac(2, { content: "Why?" }),
           ac(1, { parentCommentId: 0, content: MARK, publishedDate: t0, author: { id: "u-otter", displayName: "CodeOtter" } }),
@@ -104,7 +99,7 @@ test("Forge review threads and replies", async (ctx) => {
         { id: 81, threadContext: { filePath: "/src/old.js", leftFileStart: { line: 7, offset: 1 }, leftFileEnd: { line: 7, offset: 1 } }, comments: [ac(1, { parentCommentId: 0 })] },
         { id: 82, isDeleted: true, threadContext: { filePath: "/src/a.js", rightFileStart: { line: 1 } }, comments: [ac(1, {})] },
         { id: 83, threadContext: { filePath: "/../etc/passwd", rightFileStart: { line: 1 } }, comments: [ac(1, {})] },
-        { id: 84, threadContext: { filePath: "/src/a.js" }, comments: [ac(1, {})] }, // a file-level thread
+        { id: 84, threadContext: { filePath: "/src/a.js" }, comments: [ac(1, {})] },
       ] })]]);
       const threads = await az.reviewThreads!(AZ_REPO, 31);
       assert.deepEqual(ids(threads), [["80:1", "80:2"], ["81:1"]], "inline threads only; system and deleted comments dropped; oldest first");
@@ -126,18 +121,16 @@ test("Forge review threads and replies", async (ctx) => {
       ctx.diagnostic("Azure DevOps: reviewThreads from threadContext threads; replyInThread posts under the first comment; replies routed inThread");
     }
 
-    // Bitbucket Data Center: anchored activities with nested replies
     {
       const dcc = (id: number, extra: Body = {}) => ({ id, text: `c${id}`, createdDate: Date.parse("2026-11-20T10:00:00Z") + id, author: { slug: "dev", id: 7 }, comments: [], ...extra });
       const nestedReply = dcc(42, { comments: [dcc(43)] });
       reset([["GET", `${DC}/pull-requests/9/activities?limit=100&start=0`, () => ({ isLastPage: true, values: [
-        // a reply also listed as its own activity: it stays inside its root's thread
         { action: "COMMENTED", commentAnchor: { path: "src/cart.js", line: 3, lineType: "ADDED", fileType: "TO" }, comment: nestedReply },
         { action: "COMMENTED", commentAnchor: { path: "src/cart.js", line: 3, lineType: "ADDED", fileType: "TO" }, comment: dcc(40, { text: MARK, createdDate: Date.parse(t0), author: { slug: "codeotter", id: 1 }, comments: [dcc(41), nestedReply, null] }) },
         { action: "COMMENTED", commentAnchor: { path: "src/cart.js", line: 3, fileType: "TO" }, comment: dcc(40, { text: "older copy" }) },
         { action: "COMMENTED", commentAnchor: { path: "src/old.js", line: 5, lineType: "REMOVED", fileType: "FROM" }, comment: dcc(50) },
-        { action: "COMMENTED", comment: dcc(60) }, // a PR-level comment
-        { action: "COMMENTED", commentAnchor: { path: "src/a.js" }, comment: dcc(61) }, // a file comment
+        { action: "COMMENTED", comment: dcc(60) },
+        { action: "COMMENTED", commentAnchor: { path: "src/a.js" }, comment: dcc(61) },
         { action: "OPENED" },
       ] })]]);
       const threads = await dc.reviewThreads!(DC_REPO, 9);
@@ -152,18 +145,17 @@ test("Forge review threads and replies", async (ctx) => {
       ctx.diagnostic("Bitbucket Data Center: reviewThreads from anchored activities and nested replies; replyInThread with parent.id");
     }
 
-    // Bitbucket Cloud: inline comments and parent chains
     {
       const bc = (id: number, extra: Body = {}) => ({ id, content: { raw: `c${id}` }, created_on: `2026-11-20T10:00:0${id % 10}Z`, user: { account_id: "acc-dev", nickname: "dev" }, ...extra });
       reset([["GET", `${BB}/pullrequests/5/comments?pagelen=50`, () => ({ values: [
-        bc(92, { parent: { id: 91 }, inline: { path: "src/cart.js", to: 3 } }), // a reply to a reply
+        bc(92, { parent: { id: 91 }, inline: { path: "src/cart.js", to: 3 } }),
         bc(90, { content: { raw: MARK }, created_on: t0, inline: { path: "src/cart.js", to: 3, from: null }, user: { account_id: "acc-otter", nickname: "otter" } }),
         bc(91, { parent: { id: 90 }, inline: { path: "src/cart.js", to: 3 } }),
         bc(93, { parent: { id: 90 }, deleted: true }),
         bc(95, { inline: { path: "src/old.js", to: null, from: 8 } }),
-        bc(96), // a PR-level comment
-        bc(97, { parent: { id: 96 } }), // a reply to it
-        bc(98, { parent: { id: 1 }, inline: { path: "src/cart.js", to: 3 } }), // its root is gone
+        bc(96),
+        bc(97, { parent: { id: 96 } }),
+        bc(98, { parent: { id: 1 }, inline: { path: "src/cart.js", to: 3 } }),
       ] })]]);
       const threads = await bb.reviewThreads!(BB_REPO, 5);
       assert.deepEqual(ids(threads), [[90, 91, 92], [95]], "chains grouped under their inline root; deleted, PR-level and orphaned comments dropped");
@@ -176,7 +168,6 @@ test("Forge review threads and replies", async (ctx) => {
       ctx.diagnostic("Bitbucket Cloud: reviewThreads follows parent.id to the inline root; replyInThread with parent.id");
     }
 
-    // webhook -> queue -> model -> reply, through the real blocks
     {
       const block = serverBlocks("pr-events", "webhooks", "thread-replies");
       const settings = new Map<string, unknown>([["review", { commands: true }], ["githubApp", {}], ["azureWebhook", { secret: "az-secret" }], ["bitbucketdcWebhook", { secret: "dc-secret" }], ["bitbucketWebhook", { secret: "bb-secret" }]]);
@@ -233,7 +224,6 @@ test("Forge review threads and replies", async (ctx) => {
       };
       const now = new Date().toISOString();
 
-      // Azure DevOps
       reset([
         ["GET", "https://dev.azure.com/contoso/_apis/connectionData?", () => ({ authenticatedUser: { id: "u-otter" } })],
         ["GET", `${G}/pullRequests/31/threads?`, () => ({ value: [{ id: 80, status: "active", threadContext: { filePath: "/src/cart.js", rightFileStart: { line: 3 }, rightFileEnd: { line: 3 } }, comments: [
@@ -258,7 +248,6 @@ test("Forge review threads and replies", async (ctx) => {
       calls.length = 0;
       ctx.diagnostic("Azure DevOps: a reply's comment event reaches the queue and is answered in its thread");
 
-      // Bitbucket Data Center
       reset([
         ["GET", `${DC}/pull-requests/9/activities?`, () => ({ isLastPage: true, values: [{ action: "COMMENTED", commentAnchor: { path: "src/cart.js", line: 3, fileType: "TO" }, comment: { id: 40, text: MARK, createdDate: Date.parse(t0), author: { slug: "codeotter" }, comments: [
           { id: 41, text: "Why?", createdDate: Date.now(), author: { slug: "dev", id: 7 }, comments: [] },
@@ -273,7 +262,6 @@ test("Forge review threads and replies", async (ctx) => {
       calls.length = 0;
       ctx.diagnostic("Bitbucket Data Center: pr:comment:added with a parent reaches the queue and is answered with parent.id");
 
-      // Bitbucket Cloud
       reset([
         ["GET", "https://api.bitbucket.org/2.0/user", () => ({ account_id: "acc-otter", nickname: "otter" })],
         ["GET", `${BB}/pullrequests/5/comments?`, () => ({ values: [

@@ -1,5 +1,4 @@
-// Outside-diff callers: a remote PR never greps the local disk (CodeOtter's own directory); GitHub code search hits count
-// only in code files whose matched text calls the symbol. git grep runs only in a checkout, with its cwd.
+// Callers outside the diff.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -35,11 +34,10 @@ test("outside-diff impact: no local grep for a remote PR, code search keeps real
   });
 
   const { sliceOutsideDiffImpact } = await import("../core/diff.ts");
-  execs.length = 0; // module load looks for a PocketBase binary; only what the review step runs counts
+  execs.length = 0;
   const diff = "diff --git a/src/cart.ts b/src/cart.ts\n--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1,2 +1,2 @@\n-export function total(items) {\n+export function total(items, tax) {";
   const hit = (path: string, fragment: string) => ({ path, text_matches: [{ fragment }] });
 
-  // --- remote PR: code search only, with text-match data; prose, licences and mentions without a call are dropped
   searchOut = JSON.stringify({ items: [
     hit("README.md", "Call total(items) to sum the cart."),
     hit("LICENSE", "the total(liability) of the authors"),
@@ -55,7 +53,6 @@ test("outside-diff impact: no local grep for a remote PR, code search keeps real
   assert.equal(remote.uniqueFiles, 1);
   ctx.diagnostic("remote PR: no git grep, code search keeps src/a.ts only");
 
-  // --- a checkout: git grep runs in it (never without cwd), and code search is not needed
   ghCalls.length = 0;
   grepOut = "src/c.ts:3:  return total(x);\nREADME.md:1: total\n";
   const local = await sliceOutsideDiffImpact("acme/shop", diff, ["src/cart.ts"], home);

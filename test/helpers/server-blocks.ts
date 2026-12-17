@@ -1,6 +1,4 @@
-// The backend's marked source regions (// <name> ... // </name>) across core/*.ts, for tests that run a block with stubs.
-// Types are stripped (comments survive) and `export` keywords removed so a block evaluates inside new Function.
-// ponytail: text slicing until each test imports its module.
+// Loads marked source regions of core/ for tests.
 import { readFileSync, readdirSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 

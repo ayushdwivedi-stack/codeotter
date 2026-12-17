@@ -1,5 +1,4 @@
-// The open-source line under the footer link of every comment CodeOtter posts on a pull request (the scores comment, the
-// review summary, the triage comment and the PR tool comments): on by default, gone with CODEOTTER_HIDE_ATTRIBUTION=1.
+// The attribution line on posted comments.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,8 +6,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadTools } from "./helpers/pr-tools.ts";
 
-// The line as the product spec words it, not read back from the code under test.
-// Plain markdown, no HTML, so every forge renders it.
 const LINE = "_Reviewed by [CodeOtter](https://github.com/dharmeshgurnani/CodeOtter?utm_source=pr-comment&utm_medium=bot&utm_campaign=attribution), open-source self-hosted AI code review. ⭐ if it helped._";
 
 test("review comments end with the open-source attribution unless it is turned off", async (ctx) => {
@@ -33,7 +30,6 @@ test("review comments end with the open-source attribution unless it is turned o
     review: { summary: "ok", verdict: "comment" as const, scores: { quality: 80, correctness_risk: 10, test_coverage: 50, readability: 80, pr_hygiene: 80 }, findings: [], walkthrough: [] },
   };
   const triage = { url, repo: "acme/shop", number: 7, title: "fix totals", headSha: "abc1234def", at: "2026-12-13T00:00:00Z", risk: 30, blast: 10, verdict: "ok" as const, stopAt: 75, model: "s1", seconds: 2 };
-  // The four templates; the tool comment is the real <pr-tools> block with the forge and model stubbed, `attribution` the real one.
   const comments = async (): Promise<Record<string, string>> => {
     const t = loadTools({ answer: '{"title":"T","type":[],"summary":["s"],"files":[]}', attribution });
     await t.runPrTool(url, "describe");
@@ -41,7 +37,6 @@ test("review comments end with the open-source attribution unless it is turned o
     return { scores: formatScoresComment(record), review: formatReviewComment(record), triage: formatTriageComment(triage), tool: t.calls.comments[0].extra[0][1] };
   };
 
-  // --- default: each comment ends with its footer link, a blank line, then the line once
   const shown = await comments();
   for (const [name, body] of Object.entries(shown)) {
     assert.match(body, /\)(\*\*)?\n\n_Reviewed by \[CodeOtter\]/, `${name}: ${body.slice(-400)}`);
@@ -51,7 +46,6 @@ test("review comments end with the open-source attribution unless it is turned o
   assert.ok(shown.scores.includes("🔗 **[View full review details on CodeOtter →]") && shown.tool.includes("🔗 **[Open on CodeOtter →]") && shown.triage.includes("· [Full review]("));
   ctx.diagnostic("scores comment, review summary, triage comment and tool comment end with the footer link, then the line");
 
-  // --- CODEOTTER_HIDE_ATTRIBUTION=1: each comment is exactly what it was, footer link last
   process.env.CODEOTTER_HIDE_ATTRIBUTION = "1";
   const hidden = await comments();
   for (const [name, body] of Object.entries(hidden)) {
@@ -61,7 +55,6 @@ test("review comments end with the open-source attribution unless it is turned o
   }
   ctx.diagnostic("CODEOTTER_HIDE_ATTRIBUTION=1 leaves each comment as it was");
 
-  // --- only 1 opts out; the variable is read on each call
   for (const v of ["0", ""]) {
     process.env.CODEOTTER_HIDE_ATTRIBUTION = v;
     assert.equal(attribution(), `\n\n${LINE}`, `"${v}" keeps the line`);

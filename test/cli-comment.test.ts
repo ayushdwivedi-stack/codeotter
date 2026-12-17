@@ -1,5 +1,4 @@
-// The Markdown scorecard `codeotter pr <number> --post-comment` posts (tui/codeotter.ts formatMarkdownComment): marker, score
-// rows and labels, optional gate and summary sections, findings with locations and suggestion blocks, and the footer.
+// The Markdown scorecard the CLI posts.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +7,6 @@ import { test } from "node:test";
 import type { LocalReview } from "../tui/codeotter.ts";
 
 test("CLI PR comment: scorecard Markdown", async (ctx) => {
-  // tui/codeotter.ts loads $CODEOTTER_HOME/.env when it is imported: point it at an empty folder first.
   const home = mkdtempSync(join(tmpdir(), "codeotter-cli-comment-"));
   Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
   ctx.after(() => rmSync(home, { recursive: true, force: true }));

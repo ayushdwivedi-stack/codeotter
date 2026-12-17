@@ -1,5 +1,4 @@
-// Custom pre-merge checks: settings normalisation, System One questions (chunked for local runtimes), the language-model
-// path when no System One model is configured, the codeotter/checks status decision and the PR comment rows.
+// Custom pre-merge checks.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +25,6 @@ test("custom pre-merge checks", async (ctx) => {
   type LocalModel = import("../core/local-models.ts").LocalModel;
   type Gate = import("../core/engines.ts").Gate;
 
-  // --- settings: untrusted input in, clean checks out
   const checks = normalizeChecks([
     { name: "Changelog", instructions: "Does a change to a public API come with a CHANGELOG entry?", mode: "block" },
     { name: "Off one", instructions: "Is it Friday?", mode: "off" },
@@ -45,7 +43,6 @@ test("custom pre-merge checks", async (ctx) => {
   assert.deepEqual(normalizeReview({ ...REVIEW_DEFAULTS, checks }).checks, checks);
   ctx.diagnostic("checks normalised: empty dropped, mode defaults to warn, at most 20");
 
-  // --- System One: custom checks become noul gates after the built-in ones; "off" is not asked
   const { questions } = s1Questions({}, null, [], checks);
   const keys = Object.keys(questions);
   assert.equal(keys.filter((k) => k.startsWith("score_")).length, 6);
@@ -54,7 +51,6 @@ test("custom pre-merge checks", async (ctx) => {
   assert.equal(keys.length, 6 + 7 + 2);
   ctx.diagnostic("questions: 6 scores, 7 built-in gates, 2 active custom checks");
 
-  // A local runtime answers at most maxQuestions per request: the 15 questions arrive in chunks of 8 or fewer.
   const local = { id: "laya-test", kind: "s1", label: "Laya", maxQuestions: 8, contextChars: 4000 } as unknown as LocalModel;
   Object.assign(sidecars.s1, { id: local.id, starting: Promise.resolve(5999) });
   const sizes: number[] = [];
@@ -79,7 +75,6 @@ test("custom pre-merge checks", async (ctx) => {
   assert.equal(typed.gates.length, 9);
   ctx.diagnostic("System One answers custom checks in chunks of at most maxQuestions");
 
-  // --- no System One: the language model answers the checks in its JSON
   let prompt = "";
   const llm = { provider: "openai", api: "openai", baseUrl: "http://llm.test/v1", model: "gpt-test", apiKey: "k", source: "settings" as const };
   const reply = (checksJson: string) => {
@@ -106,7 +101,6 @@ test("custom pre-merge checks", async (ctx) => {
   assert.ok(!prompt.includes('"checks"'));
   ctx.diagnostic("language model answers checks when no System One model is configured; a missing answer fails");
 
-  // --- codeotter/checks: block failures fail, warn failures pass with a note
   const g = (id: string, pass: boolean, mode?: "warn" | "block"): Gate => ({ id, label: id, yes: pass ? 1 : 0, pass, ...(mode ? { mode } : {}) });
   assert.equal(checksStatus([g("security", false)]), null);
   assert.deepEqual(checksStatus([g("security", false), g("A", true, "block"), g("B", true, "warn")]), { state: "success", description: "All 2 checks passed" });
@@ -114,7 +108,6 @@ test("custom pre-merge checks", async (ctx) => {
   assert.deepEqual(checksStatus([g("A", false, "block"), g("B", false, "warn")]), { state: "failure", description: "Failed: A; warning: B" });
   ctx.diagnostic("status: failure only for failed block checks");
 
-  // --- PR comments: blocking failures read Failed, user text cannot break the table
   const record = { pr: { ...pr }, blast: { score: 10, files: 1, lines: 4, dirs: 1, hotspots: [], testFiles: 0, outsideCallers: 0, outsideFiles: 0 }, review: { summary: "s", verdict: "comment" as const, scores: j.scores, findings: [], walkthrough: [] }, gates: [{ ...g("check_0", false, "block"), label: "Change|log <!-- x -->" }, g("Docs", false, "warn")] };
   const scoresBody = formatScoresComment(record);
   assert.ok(scoresBody.includes("| Change log !-- x -- (blocking) | ❌ Failed (0% yes) |"), scoresBody);

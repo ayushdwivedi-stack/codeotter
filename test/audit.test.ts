@@ -1,5 +1,4 @@
-// Audit log on file storage: settings saves are recorded with secrets masked, the page filters, the CSV export, the
-// organization scope and retention. A temp CODEOTTER_HOME, PATH cut to node's directory (no PocketBase, no gh), fetch refused.
+// The audit log on file storage.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,7 +120,6 @@ test("audit log", async (ctx) => {
   ctx.diagnostic("retention keeps the newest N entries no older than the retention window");
 
   {
-    // Issue trackers (Jira token, Linear API key) and SSO (OIDC client secret) saves: secrets masked
     const fields = settingsChanges({
       trackers: { rows: [{ id: "jira", edited: true, settings: { values: { url: "https://acme.atlassian.net", email: "a@acme.test", token: "jira-tok-SECRET", projects: "ABC" } } }, { id: "linear", edited: false, settings: { values: { apiKey: "lin_api_UNSENT" } } }] },
       signin: { rows: [{ id: "sso", edited: true, toggle: true, settings: { values: { issuer: "https://login.acme.test", clientId: "co", clientSecret: "oidc-SECRET", domains: "acme.test" } } }] },

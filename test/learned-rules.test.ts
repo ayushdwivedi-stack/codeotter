@@ -1,7 +1,4 @@
-// Learned rules (core/learned.ts): reactions read through each adapter, signal aggregated from a stored review and its
-// inline threads, candidate rules drafted by the (stubbed) model and never invented when it fails, auto-promotion, rule
-// health switching a rule off (audited) unless locked, and the Learnings row actions. A temp CODEOTTER_HOME with file
-// storage; fetch answers for a Gitea server, a GitLab server and an OpenAI-compatible model, and refuses anything else.
+// Learned rules.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -65,7 +62,6 @@ test("learned rules", async (ctx) => {
   const learned = await import("../core/learned.ts");
   type ReviewRecord = import("../core/review.ts").ReviewRecord;
 
-  // <reactions per adapter>
   {
     assert.deepEqual(countReactions({ "+1": 2, "-1": 1, heart: 1, confused: 1, laugh: 4, url: "x", total_count: 9 }), { up: 3, down: 2 }, "GitHub's rollup");
     const gitea = makeForge("gitea", { kind: "gitea", label: "Gitea", url: "https://git.example", token: "gt-token" });
@@ -79,14 +75,12 @@ test("learned rules", async (ctx) => {
     assert.deepEqual(await gitlab.reactions!("gitlab~grp/app", 7, { id: 55, body: "", created_at: "", user: { id: 1, login: "x" }, bot: false, path: "a", line: 1, hunk: "" }), { up: 1, down: 2 });
     assert.equal(sent[0].auth, "Bearer gl-token");
     assert.equal(makeForge("bitbucket", { kind: "bitbucket", label: "Bitbucket", url: "https://api.bitbucket.org", token: "b" }).reactions, undefined, "no reactions API: skipped");
-    // an id that is not a number never reaches a path
     sent = [];
     assert.deepEqual(await gitea.reactions!("gitea~acme/shop", 5, { id: "../x", body: "", created_at: "", user: { id: 1, login: "x" }, bot: false, path: "a", line: 1, hunk: "" }), { up: 0, down: 0 });
     assert.equal(sent.length, 0);
   }
   ctx.diagnostic("reactions: GitHub rollup, Gitea/Forgejo reactions, GitLab award emoji folded to up/down; none where the server has no API");
 
-  // a stored review on a Gitea pull request and its inline threads
   const repo = "gitea~acme/shop";
   const pr = (n: number) => `https://git.example/acme/shop/pulls/${n}`;
   const rule = "Flag every use of any in request handlers";
@@ -105,7 +99,6 @@ test("learned rules", async (ctx) => {
   threads = [rootOf(900, f1), { id: 901, body: "Handlers here take any by design.", created_at: "2026-11-20T10:00:00Z", user: { id: 7, login: "dev" }, path: f1.file, position: 3 }];
   reactions = { 900: [{ content: "-1" }, { content: "-1" }] };
 
-  // <aggregation and a drafted candidate>
   {
     prompts.length = 0;
     assert.equal(await learned.collectFeedback(repo, pr(5)), 3);
@@ -123,12 +116,10 @@ test("learned rules", async (ctx) => {
     const cand = st.rules[ruleId("Do not flag any in test helpers")];
     assert.deepEqual([cand.status, cand.source, cand.support], ["suggested", "model", 2]);
     assert.deepEqual(await getRepoLearnings(repo), [rule], "a suggestion is not applied (auto-promotion off)");
-    // a second collection does not draft the same pushback again, and reactions are set, not added twice
     prompts.length = 0;
     await learned.collectFeedback(repo, pr(5));
     assert.equal(prompts.length, 0);
     assert.equal((await learned.loadLearned(repo)).rules[ruleId(rule)].down, 2);
-    // the PR closed: the finding still open counts as ignored, once
     await learned.collectFeedback(repo, pr(5), true);
     await learned.collectFeedback(repo, pr(5), true);
     const closed = await learned.loadLearned(repo);
@@ -137,7 +128,6 @@ test("learned rules", async (ctx) => {
   }
   ctx.diagnostic("signal: reactions, replies, dismissed, fixed by a push, ignored at close; similar pushback drafts one suggested rule through the model");
 
-  // <GitHub App: CodeOtter's own comments are a bot's>
   {
     const gh = "acme/shop", url = "https://github.com/acme/shop/pull/8";
     const f = finding("src/cart.ts", "Tax is hard-coded");
@@ -158,7 +148,6 @@ test("learned rules", async (ctx) => {
   }
   ctx.diagnostic("GitHub App: reactions and replies on comments posted as a bot count; other bots' comments do not");
 
-  // <the model fails: nothing is invented>
   {
     const other = "gitea~acme/other";
     const prO = "https://git.example/acme/other/pulls/9";
@@ -180,7 +169,6 @@ test("learned rules", async (ctx) => {
   }
   ctx.diagnostic("a failed, non-JSON or non-string model answer suggests nothing and keeps the error; an empty rule is final");
 
-  // <auto-promotion: a per-repository setting, default off>
   {
     const promo = "gitea~acme/promo";
     const prP = "https://git.example/acme/promo/pulls/3";
@@ -194,7 +182,6 @@ test("learned rules", async (ctx) => {
   }
   ctx.diagnostic("auto-promotion on: a suggestion with enough support switches on by itself, audited");
 
-  // <rule health: switch off below the fix rate, unless locked>
   {
     const rc = { ruleMinSamples: 5, ruleMinFixRate: 20 };
     const h = (fixed: number, ignored: number, extra: object = {}) => ({ text: "r", status: "active" as const, source: "team" as const, fixed, ignored, dismissed: 0, up: 0, down: 0, evidence: [], support: 0, at: "", ...extra });
@@ -204,11 +191,9 @@ test("learned rules", async (ctx) => {
     assert.equal(learned.shouldSwitchOff(h(0, 9, { locked: true }), rc), false, "locked");
     assert.equal(learned.shouldSwitchOff(h(0, 9), { ...rc, ruleMinFixRate: 0 }), false, "0: never");
 
-    // the repository's rule has 4 ignored findings; one more ignored at close reaches the sample and switches it off
     const st = await learned.loadLearned(repo);
     st.rules[ruleId(rule)] = { ...st.rules[ruleId(rule)], ignored: 4, fixed: 0 };
     await store.setSetting(`learned:${repo}`, st);
-    // a second learning, locked, with the same history
     const kept = "Flag every unchecked cast";
     await setRepoLearnings(repo, [rule, kept]);
     const st2 = await learned.loadLearned(repo);
@@ -225,14 +210,12 @@ test("learned rules", async (ctx) => {
     const off = (await auditStore.list({ action: "rule.auto-off", page: 1, perPage: 10 })).items;
     assert.deepEqual([off.length, off[0]?.actor, off[0]?.target, off[0]?.detail.ignored], [1, "auto", repo, 5]);
 
-    // the table: status badges and counts
     const { rows } = await learned.repoRules(repo);
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
     assert.equal(byId[ruleId(kept)].status, "locked");
     assert.equal(byId[ruleId(rule)].status, "off");
     assert.equal(byId[ruleId("Do not flag any in test helpers")].status, "suggested");
 
-    // row actions: locked cannot be switched; an off rule cannot be locked; switch on starts the counts over; accept
     await assert.rejects(learned.ruleAction(repo, ruleId(kept), "switch"), /Unlock/);
     await assert.rejects(learned.ruleAction(repo, ruleId(rule), "lock"), /active/);
     assert.equal(await learned.ruleAction(repo, ruleId(rule), "switch"), "Rule switched on.");
@@ -244,7 +227,6 @@ test("learned rules", async (ctx) => {
   }
   ctx.diagnostic("rule health: switched off below the fix rate after the minimum sample, audited; locked rules stay; row actions");
 
-  // <findings tie to a learning only through its number in the prompt>
   {
     const { judge } = await import("../core/engines.ts");
     const { REVIEW_DEFAULTS } = await import("../core/context.ts");

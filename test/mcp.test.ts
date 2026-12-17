@@ -1,4 +1,4 @@
-// MCP protocol (core/mcp.ts), Streamable HTTP (/mcp) auth/Origin/role/org guards, and Claude Code + Codex plugin manifests.
+// The MCP protocol, endpoint and plugin manifests.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,7 +120,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
 
-  // 1. Transport guards: method, cross-site, Origin, auth.
   {
     const getRes = await app.request("/mcp");
     assert.equal(getRes.status, 405);
@@ -146,7 +145,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
   }
   ctx.diagnostic("Streamable HTTP /mcp enforces POST-only, Origin/cross-site protection, Bearer auth, and JSON parse errors");
 
-  // 1b. MCP access tokens: act as their account on /mcp only; revoked or unknown tokens are refused.
   {
     const { createMcpToken, revokeMcpToken } = await import("../core/mcp-tokens.ts");
     const dev = { id: "u3", name: "Dev", email: "", role: "developer" as const, avatar: "", token: "" };
@@ -169,7 +167,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
   }
   ctx.diagnostic("MCP access tokens: scoped to their account, /mcp only, revocable");
 
-  // 2. Initialize, protocol negotiation, notifications, prompts, and tools/list.
   {
     const init = await rpc("owner-token", { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } });
     assert.equal(init.status, 200);
@@ -200,7 +197,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
   }
   ctx.diagnostic("MCP initialize negotiation, 202 notifications, tools/list, and prompts/get work over /mcp");
 
-  // 3. Organization scoping and developer repository isolation.
   {
     const ownerRepos = (await (await rpc("owner-token", { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "codeotter_list_repos", arguments: {} } }, { query: "?org=acme" })).json()) as { result: { content: { text: string }[] } };
     assert.deepEqual(JSON.parse(ownerRepos.result.content[0].text), { org: "acme", repos: ["acme/api", "acme/secret"] });
@@ -208,7 +204,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
     const devRepos = (await (await rpc("dev-token", { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "codeotter_list_repos", arguments: {} } }, { query: "?org=acme" })).json()) as { result: { content: { text: string }[] } };
     assert.deepEqual(JSON.parse(devRepos.result.content[0].text), { org: "acme", repos: ["acme/api"] });
 
-    // Developer can read assigned repo's review, fix prompts, learned rules, and custom checks.
     const devReview = (await (await rpc("dev-token", { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "codeotter_get_review", arguments: { pr: "https://github.com/acme/api/pull/7" } } }, { query: "?org=acme" })).json()) as { result: { isError?: boolean; content: { text: string }[] } };
     assert.equal(devReview.result.isError, undefined);
     assert.equal(JSON.parse(devReview.result.content[0].text).pr.number, 7);
@@ -228,7 +223,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
     const devGates = (await (await rpc("dev-token", { jsonrpc: "2.0", id: 15, method: "tools/call", params: { name: "codeotter_get_gates", arguments: { repo: "acme/api" } } }, { query: "?org=acme" })).json()) as { result: { isError?: boolean; content: { text: string }[] } };
     assert.equal(JSON.parse(devGates.result.content[0].text).customChecks[0].label, "API changelog");
 
-    // Developer is refused unassigned repo across every repo/PR tool.
     for (const [name, args] of [
       ["codeotter_get_review", { pr: "https://github.com/acme/secret/pull/9" }],
       ["codeotter_get_fix_prompts", { pr: "https://github.com/acme/secret/pull/9" }],
@@ -240,14 +234,12 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
       assert.match(denied.result.content[0].text, /not assigned/);
     }
 
-    // Cross-org requests are refused.
     const crossOrg = (await (await rpc("owner-token", { jsonrpc: "2.0", id: 17, method: "tools/call", params: { name: "codeotter_list_repos", arguments: { org: "other" } } }, { query: "?org=acme" })).json()) as { result: { isError?: boolean; content: { text: string }[] } };
     assert.equal(crossOrg.result.isError, true);
     assert.match(crossOrg.result.content[0].text, /outside the active scope/);
   }
   ctx.diagnostic("Server MCP tools enforce organization scope and per-developer repository access");
 
-  // 4. Local MCP dispatch & parameter validation.
   {
     const localCtx = {
       mode: "local" as const,
@@ -270,7 +262,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
   }
   ctx.diagnostic("Local MCP tool dispatch validates PR URLs and numeric bounds");
 
-  // 5. MCP Registry + Claude Code & Codex plugin manifests integrity.
   {
     const readJson = (rel: string) => JSON.parse(readFileSync(join(ROOT, rel), "utf8")) as Rec;
     const serverJson = readJson("server.json");
@@ -278,8 +269,6 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
     assert.ok((serverJson.description as string).length <= 100, "server.json description is at most 100 characters (the MCP Registry limit)");
     assert.ok(Array.isArray(serverJson.packages) && serverJson.packages.length > 0);
 
-    // The registry reads `mcpName` from the published npm tarball to verify ownership, needs the npm package at the
-    // listed version, and rejects localhost or private-network remotes.
     const packageJson = readJson("package.json");
     assert.equal(packageJson.mcpName, serverJson.name, "package.json mcpName matches the registry name");
     const [npmPackage] = serverJson.packages as Rec[];
@@ -303,11 +292,9 @@ test("MCP protocol, Streamable HTTP route, and Claude/Codex plugin manifests", a
     const codexPlugin = readJson("plugins/codeotter/.codex-plugin/plugin.json");
     assert.equal(claudePlugin.name, "codeotter");
     assert.equal(codexPlugin.name, "codeotter");
-    // Claude Code passes a bare ${NAME} through literally when the variable is unset: env values come from userConfig, as ${user_config.KEY}.
     const mcpEnvMap = (readJson("plugins/codeotter/.mcp.json").mcpServers as Record<string, { env: Record<string, string> }>).codeotter.env;
     for (const [name, value] of Object.entries(mcpEnvMap)) assert.doesNotMatch(value, /\$\{[A-Z0-9_]+\}/, `.mcp.json ${name} is not a bare \${NAME}`);
 
-    // The plugin ships no hook. Claude Code loads hooks/hooks.json by default, so the file must be gone, not only unlisted.
     for (const rel of ["plugins/codeotter/hooks/hooks.json", "plugins/codeotter/scripts/pre-pr-gate.mjs"]) {
       assert.ok(!existsSync(join(ROOT, rel)), `plugin ships no hook file: ${rel}`);
     }

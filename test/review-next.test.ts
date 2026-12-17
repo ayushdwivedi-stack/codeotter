@@ -1,7 +1,4 @@
-// Review next: the ranking and grouping arithmetic (rankQueue, pure), reviewers and the SLA (at risk, overdue,
-// per-repository override), then /api/review-next, Home, the sidebar's alert counts, Analytics review times and the
-// Review queue settings (workspace page and Repository settings) through app.request(). A temp CODEOTTER_HOME, a PocketBase and a Gitea server faked inside fetch (so a
-// developer session exists), gh off PATH; nothing leaves the machine.
+// The ranked review queue.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +15,6 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
   const now = Date.now();
   const ago = (h: number) => new Date(now - h * 36e5).toISOString();
 
-  // ---- the fakes ----
   type Pull = { number: number; title: string; body?: string; head: { ref: string; sha: string }; base: { ref: string }; additions: number; deletions: number; changed_files: number; draft?: boolean; created_at: string; updated_at: string; requested_reviewers?: { login: string }[] | null; merged?: boolean; merged_at?: string };
   const pull = (number: number, head: string, extra: Partial<Pull> = {}): Pull => ({ number, title: `pr ${number}`, head: { ref: head, sha: `sha${number}` }, base: { ref: "main" }, additions: 100, deletions: 20, changed_files: 3, created_at: ago(10), updated_at: ago(10), ...extra });
   const pulls: Record<string, Pull[]> = {
@@ -91,7 +87,6 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
   const { app } = await import("../core/app.ts");
   await initializeCore();
 
-  // ---- rankQueue, pure ----
   assert.equal(branchPrefix("feat/auth-1"), "feat/auth");
   assert.equal(branchPrefix("feat/auth-12"), "feat/auth");
   assert.equal(branchPrefix("fix-12"), "", "no slash: an issue number, not a series");
@@ -120,7 +115,6 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
     });
     const by = (n: number) => items.find((i) => i.pr.number === n)!;
     assert.deepEqual(items.map((i) => i.pr.number), [3, 2, 5, 1, 4], JSON.stringify(items.map((i) => [i.pr.number, i.priority, i.parts])));
-    // #3: 0.4×80 + 0.2×70 + 12 (block) + 8 (warn) + 10 (changes requested) + waiting 1h
     assert.equal(by(3).priority, Math.round(32 + 14 + 12 + 8 + 10 + 0.3));
     assert.deepEqual(by(3).gates, { total: 3, failed: 2, blocked: 1 });
     assert.equal(by(2).scored, false, "no review, no triage: unscored, never a made-up score");
@@ -167,10 +161,10 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
   {
     const sla = { acme: 40 };
     const items = rankQueue([
-      pr(1, { createdAt: ago(31) }), // 77% of 40h: at risk
-      pr(2, { createdAt: ago(31), reviewedBy: ["carol"] }), // reviewed: the SLA is met
-      pr(3, { createdAt: ago(50), url: "https://github.com/acme/web/pull/3" }), // its repository's own 72h SLA
-      pr(4, { createdAt: ago(50), url: "https://github.com/acme/off/pull/4" }), // its repository switched the SLA off
+      pr(1, { createdAt: ago(31) }),
+      pr(2, { createdAt: ago(31), reviewedBy: ["carol"] }),
+      pr(3, { createdAt: ago(50), url: "https://github.com/acme/web/pull/3" }),
+      pr(4, { createdAt: ago(50), url: "https://github.com/acme/off/pull/4" }),
       pr(5, { createdAt: ago(41) }),
     ], { reviews: [], triage: {}, sla, repoQueue: { "acme/web": { slaHours: 72 }, "acme/off": { slaHours: 0 } }, now });
     const by = (n: number) => items.find((i) => i.pr.number === n)!;
@@ -186,12 +180,12 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
 
   {
     const open = [
-      pr(1, { reviewRequests: [], reviewedBy: [], author: { login: "alice" } }), // nobody: weighted, suggestions without the author
+      pr(1, { reviewRequests: [], reviewedBy: [], author: { login: "alice" } }),
       pr(2, { reviewRequests: ["Alice", "bob"], reviewedBy: ["carol"], createdAt: ago(41) }),
       pr(3, { reviewRequests: ["bob"] }),
-      pr(4, { reviewRequests: [], reviewedBy: ["carol"] }), // reviewed, none pending: not unassigned
-      pr(5), // the server does not say: neither
-      pr(6, { reviewRequests: [], isDraft: true }), // drafts need no reviewer yet
+      pr(4, { reviewRequests: [], reviewedBy: ["carol"] }),
+      pr(5),
+      pr(6, { reviewRequests: [], isDraft: true }),
     ];
     const items = rankQueue(open, { reviews: [], triage: {}, sla: { acme: 40 }, repoQueue: { "acme/api": { reviewers: ["alice", "dave"] } }, now });
     const by = (n: number) => items.find((i) => i.pr.number === n)!;
@@ -249,7 +243,6 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
   }
   ctx.diagnostic("GitHub review fields from gh, review-time medians");
 
-  // ---- the routes ----
   type Item = { repo: string; pr: { number: number }; scored: boolean; risk: number | null; overdue: boolean; atRisk: boolean; unassigned: boolean; requested: string[] | null; group: { label: string } | null };
   type Reply = { sections: { id: string; title: string; rows: unknown[][]; items?: { label: string; hint?: string }[]; filter?: { value: string; options: { value: string }[] } }[]; items: Item[]; sla?: { overdue: number; atRisk: number } };
   const get = async (path: string, token?: string) => {
@@ -327,7 +320,6 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
   {
     const post = (path: string, token: string, body: unknown) => app.request(path, { method: "POST", headers: { cookie: `pr_auth=${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
     await post("/api/settings/queue?org=gitea~acme", "towner", { queue: { slaHours: 120 } });
-    // 100h of 120h: at risk; acme/secret's own 5h SLA makes its PR (opened 10h ago) overdue
     let board = await get("/api/reviews?org=gitea~acme", "towner");
     assert.deepEqual(board.body.sla, { overdue: 0, atRisk: 1 });
     assert.equal((await post("/api/settings/repo?org=gitea~acme&repo=gitea~acme/secret", "tdev", { queue: { slaHours: 5 } })).status, 403);
@@ -348,7 +340,6 @@ test("review next: ranking, groups, SLA, org scope and developer filtering", asy
     assert.deepEqual([(row.cells.sla as { text: string }).text, row.cells.reviewers], ["5h", "erin, frank"]);
     assert.equal(ws.values.repos.rows.find((x) => x.id === "gitea~acme/api")?.cells.sla, "120h");
     assert.ok(!ws.values.repos.rows.some((x) => x.id.startsWith("gitea~other/")), "the active organization's repositories only");
-    // blank SLA: back to the organization's; the queue entry goes when nothing is left
     await post("/api/settings/repo?org=gitea~acme&repo=gitea~acme/secret", "towner", { queue: { slaHours: "", reviewers: "" } });
     assert.equal((db.settings.repoSettings as Record<string, { queue?: unknown }>)["gitea~acme/secret"].queue, undefined);
   }

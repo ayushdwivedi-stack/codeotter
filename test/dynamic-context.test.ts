@@ -1,5 +1,4 @@
-// Dynamic context: hunks extend upward to the enclosing declaration and trailing context is trimmed.
-// Runs the <dynamic-context> block of server.ts itself, so the test cannot drift from the server.
+// Dynamic diff context.
 import assert from "node:assert";
 import { serverBlock } from "./helpers/server-blocks.ts";
 import { test } from "node:test";
@@ -16,7 +15,6 @@ const { declName, parseDiff, dynamicContextFiles, extendDiffContext } =
     extendDiffContext: typeof import("../core/diff.ts").extendDiffContext;
   };
 
-// Declarations across languages; control flow is not a declaration.
 assert.strictEqual(declName("export async function calculateTax(rate, amount) {"), "calculateTax");
 assert.strictEqual(declName("const formatCurrency = (val) => {"), "formatCurrency");
 assert.strictEqual(declName("export class OrderService {"), "OrderService");
@@ -80,20 +78,17 @@ assert(out.includes("@@ -10,4 +10,4 @@\n one\n-two\n+deux\n three\n four"), "non
 assert.deepStrictEqual(stats, { extended: 1, added: 2, trimmed: 2 });
 ctx.diagnostic("extends to the enclosing declaration and trims trailing context");
 
-// Header counts must still describe the hunk body.
 for (const f of parseDiff(out)) for (const h of f.parts.filter((p) => typeof p === "object")) {
   assert.strictEqual(h.lines.filter((l) => l[0] !== "+").length, h.oldN, "old count");
   assert.strictEqual(h.lines.filter((l) => l[0] !== "-").length, h.newN, "new count");
 }
 ctx.diagnostic("hunk headers stay valid");
 
-// A stale or mismatched file never invents context.
 const stale = extendDiffContext(diff, new Map([["src/orders.js", "something\nelse\nentirely\n"]]));
 assert(!stale.diff.split("\n").includes(" export function processOrder(orderId, items) {"), "mismatched source is ignored");
 assert.strictEqual(stale.stats.extended, 0);
 ctx.diagnostic("mismatched source is ignored");
 
-// Extension stops at lines the previous hunk already showed.
 const two = `export function a() {
   one();
   two();
@@ -123,13 +118,11 @@ assert.strictEqual(twoOut.stats.extended, 0, "no declaration between the hunks, 
 assert.strictEqual((twoOut.diff.match(/export function a/g) || []).length, 1, "no repeated lines");
 ctx.diagnostic("never repeats lines from the previous hunk");
 
-// Python, CRLF input.
 const py = `from fastapi import APIRouter\n\n@router.post("/checkout")\ndef handle_checkout(payload):\n    cart = get_cart(payload.cart_id)\n    if not cart.is_valid():\n        raise HTTPException(400)\n    return {"status": "ok"}\n`;
 const pyDiff = `diff --git a/api.py b/api.py\r\n--- a/api.py\r\n+++ b/api.py\r\n@@ -6,3 +6,3 @@\r\n     if not cart.is_valid():\r\n-        raise HTTPException(400)\r\n+        raise HTTPException(400, "expired")\r\n     return {"status": "ok"}\r\n`;
 const pyOut = extendDiffContext(pyDiff, new Map([["api.py", py]]));
 assert(pyOut.diff.includes("@@ -4,5 +4,5 @@\n def handle_checkout(payload):\n     cart = get_cart"), pyOut.diff);
 ctx.diagnostic("Python, CRLF");
 
-// Off: before = 0 only trims.
 assert.strictEqual(extendDiffContext(diff, new Map([["src/orders.js", orders]]), { before: 0 }).stats.extended, 0);
 });

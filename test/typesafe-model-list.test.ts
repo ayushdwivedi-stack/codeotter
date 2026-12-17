@@ -14,7 +14,6 @@ test('TypeSafe model list: names, ids and strings become string model ids (#164)
   const realFetch = globalThis.fetch;
   let reply: unknown = {};
   globalThis.fetch = (async () => new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
-  // a different key per call keeps listModels' cache out of the way
   const list = (apiKey: string) => listModels('s1-typesafe', { provider: 'jev', baseUrl: 'https://api.typesafe.test', apiKey });
   try {
     ctx.diagnostic('the current shape: objects keyed by name, no id');

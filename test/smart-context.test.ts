@@ -1,11 +1,10 @@
-// Verification suite for "Smart Context" Outside-Diff Impact Slicing & Blast Radius Fan-out
+// Changed symbols and blast radius.
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 
 test("smart context", async (ctx) => {
 
-// 1. Test symbol extraction from diff
 function extractChangedSymbols(diff: string): string[] {
   const symbols = new Set<string>();
   const defRegexes = [
@@ -62,7 +61,6 @@ function blastRadius(files: ChangedFile[], outsideCallers = 0, outsideFiles = 0)
 
 
 
-// Test Case 1: TS/JS Export Function Detection
 const sampleDiff = `diff --git a/web/src/types.ts b/web/src/types.ts
 --- a/web/src/types.ts
 +++ b/web/src/types.ts
@@ -75,7 +73,6 @@ const syms = extractChangedSymbols(sampleDiff);
 assert.deepStrictEqual(syms, ["effort"], "Expected 'effort' symbol to be extracted");
 ctx.diagnostic("Symbol extraction passed for export const function");
 
-// Test Case 2: Python / Go syntax extraction
 const pyDiff = `diff --git a/services/pricing.py b/services/pricing.py
 --- a/services/pricing.py
 +++ b/services/pricing.py
@@ -89,7 +86,6 @@ const pySyms = extractChangedSymbols(pyDiff);
 assert.deepStrictEqual(pySyms, ["calculate_discount"], "Expected 'calculate_discount' symbol extracted");
 ctx.diagnostic("Symbol extraction passed for Python def");
 
-// Test Case 3: Blast Radius incorporates outside caller fan-out
 const baselineBlast = blastRadius([{ path: "src/utils.ts", additions: 10, deletions: 2 }], 0, 0);
 const highFanoutBlast = blastRadius([{ path: "src/utils.ts", additions: 10, deletions: 2 }], 5, 3);
 assert(highFanoutBlast.score > baselineBlast.score, "Blast radius score must increase when outside callers are impacted");
@@ -97,7 +93,6 @@ assert.strictEqual(highFanoutBlast.outsideCallers, 5);
 assert.strictEqual(highFanoutBlast.outsideFiles, 3);
 ctx.diagnostic(`Blast radius fan-out calculation passed: baseline ${baselineBlast.score} -> fanout ${highFanoutBlast.score}`);
 
-// Test Case 4: Live git grep outside changed files for symbol 'effort'
 const excludeArgs = [":!web/src/types.ts", ":!web/src/types.ts".replace(/\\/g, "/")];
 const raw = execFileSync("git", ["grep", "-n", "-w", "effort", "--", ".", ...excludeArgs], { encoding: "utf8" });
 assert(/^core\/[\w-]+\.ts:/m.test(raw), "Expected git grep to find outside callers in core/");

@@ -1,7 +1,4 @@
-// A model server that does not answer, and OLLAMA_HOST in Ollama's own format (COD-1233, COD-1234). `codeotter review --provider ollama`
-// with Ollama not running printed "Review failed: fetch failed", and OLLAMA_HOST=127.0.0.1:11434 (how Ollama reads it) broke the request URL.
-// N1, N2: the base URL the CLI builds from OLLAMA_HOST and the path a request takes. E1, E2: the real CLI against a port that refuses
-// connections, in a throwaway home and repository, with an environment that carries no provider key. Nothing here leaves the machine.
+// CLI errors for an unreachable model server.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -24,15 +21,13 @@ test("CLI: an unreachable model server names the address, and OLLAMA_HOST takes 
   const hadHost = Object.hasOwn(process.env, "OLLAMA_HOST");
   const savedHost = process.env.OLLAMA_HOST;
   try {
-    const home = join(temp, "home"); // empty: no .env, no config.json
+    const home = join(temp, "home");
     const repo = join(temp, "repo");
     mkdirSync(home);
     mkdirSync(repo);
-    // tui/codeotter.ts loads $CODEOTTER_HOME/.env (else the working directory's .env) when it is imported: point it at an empty folder first.
     Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
     const { requestLlm, resolveModelConfig } = await import("../tui/codeotter.ts");
 
-    // N1: what OLLAMA_HOST becomes. Ollama reads host[:port] with or without a scheme and no /v1; the CLI needs the OpenAI-compatible base URL.
     const baseUrlFor = (host: string | undefined, flags: { baseUrl?: string } = {}): string => {
       if (host === undefined) delete process.env.OLLAMA_HOST;
       else process.env.OLLAMA_HOST = host;
@@ -48,7 +43,6 @@ test("CLI: an unreachable model server names the address, and OLLAMA_HOST takes 
       ["0.0.0.0:8080", "http://127.0.0.1:8080/v1"],
       ["localhost", "http://localhost:11434/v1"],
       ["https://ollama.example.com", "https://ollama.example.com/v1"],
-      // Beyond the plan's table: trimmed, trailing slash, a port that URL would drop, IPv6, a scheme with no port (80), a bind address with a scheme.
       ["  127.0.0.1:11434 \n", "http://127.0.0.1:11434/v1"],
       ["http://127.0.0.1:11434/", "http://127.0.0.1:11434/v1"],
       ["myserver:80", "http://myserver/v1"],
@@ -56,7 +50,6 @@ test("CLI: an unreachable model server names the address, and OLLAMA_HOST takes 
       ["[::1]:8080", "http://[::1]:8080/v1"],
       ["http://ollama.internal", "http://ollama.internal/v1"],
       ["http://0.0.0.0:9000", "http://127.0.0.1:9000/v1"],
-      // Not a URL: unchanged, so fetch names the value in its own error.
       ["not a url", "not a url"],
     ];
     const wrong = table.flatMap(([host, want]) => { const got = baseUrlFor(host, {}); return got === want ? [] : [`OLLAMA_HOST=${JSON.stringify(host)}: expected ${want}, got ${got}`]; });
@@ -64,7 +57,6 @@ test("CLI: an unreachable model server names the address, and OLLAMA_HOST takes 
     assert.equal(baseUrlFor("0.0.0.0", { baseUrl: "http://10.0.0.5:11434/v1" }), "http://10.0.0.5:11434/v1", "--base-url wins over OLLAMA_HOST");
     ctx.diagnostic(`N1: ${table.length} OLLAMA_HOST values give the expected base URL; --base-url still wins`);
 
-    // N2: a request built from either form reaches /v1/chat/completions (a stand-in server writes down what it was asked for).
     const seen: string[] = [];
     const server = createServer((req, res) => {
       seen.push(req.url ?? "");
@@ -86,9 +78,6 @@ test("CLI: an unreachable model server names the address, and OLLAMA_HOST takes 
     assert.deepEqual(seen, ["/v1/chat/completions", "/v1/chat/completions"], "both forms of OLLAMA_HOST reach /v1/chat/completions");
     ctx.diagnostic("N2: OLLAMA_HOST with and without a scheme both send the request to /v1/chat/completions and get the answer");
 
-    // E1, E2: the real CLI, one unstaged change, a port that refuses connections (listen on port 0, read the port, close it; not port 1,
-    // which fetch blocks as "bad port" before it connects). Only what the child needs: no provider key, LLM_*, TYPESAFE_API_KEY or
-    // CODEOTTER_URL can come in from the machine running the test.
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     git("init", "-b", "main");
     git("config", "core.autocrlf", "false");

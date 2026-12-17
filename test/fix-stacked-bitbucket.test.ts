@@ -1,6 +1,4 @@
-// /fix stacked on Bitbucket Cloud and Data Center: core/fix.ts and the real adapters run against in-memory stand-ins for
-// the two REST APIs (branches, multipart commits, pull requests), through a stubbed fetch. Covers the first run, a re-run on
-// the open fix PR, fork refusals and what the commit APIs cannot carry. Nothing leaves the machine.
+// Stacked fix pull requests on Bitbucket.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +10,6 @@ type Json = Record<string, unknown>;
 interface Part { name: string; filename?: string; value: string }
 interface Sent { method: string; url: string; auth: string; type: string; redirect?: string; json?: Json; parts?: Part[] }
 
-// The multipart body as it goes over the wire.
 async function partsOf(form: FormData): Promise<{ type: string; parts: Part[] }> {
   const res = new Response(form);
   const type = res.headers.get("content-type") || "";
@@ -64,11 +61,8 @@ test("/fix stacked on Bitbucket Cloud and Data Center", async (ctx) => {
       { file: "message", line: 2, severity: "low", title: "Shout", detail: "", suggestion: "TWO ✓" },
     ] },
   } as unknown as ReviewRecord);
-  // commits made so far: id -> its files
   const sha = (n: number) => String(n).repeat(40);
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // Bitbucket Cloud
   {
     const repo = "bitbucket~team/app", url = "https://bitbucket.org/team/app/pull-requests/7";
     const API = "https://api.bitbucket.org/2.0/repositories/team/app";
@@ -120,13 +114,11 @@ test("/fix stacked on Bitbucket Cloud and Data Center", async (ctx) => {
     assert.ok(sent.every((s) => s.auth === "Bearer tok" && s.redirect === "manual" && s.url.startsWith("https://api.bitbucket.org/")));
     ctx.diagnostic("Cloud: one multipart commit on a new branch from the head commit, then a PR into the head branch");
 
-    // same fixes again: nothing to commit, the open PR is edited and keeps its reviewers
     sent = [];
     assert.equal((await fixStacked(url, repo)).updated, true);
     assert.deepEqual(writes().map((s) => `${s.method} ${s.url}`), [`PUT ${API}/pullrequests/8`, `POST ${API}/pullrequests/7/comments`]);
     assert.deepEqual(Object.keys(writes()[0].json || {}), ["title", "description", "reviewers"]);
     assert.deepEqual(writes()[0].json?.reviewers, [{ uuid: "{u-1}" }]);
-    // one file changed on the fix branch since: a commit on its tip with that file only
     const at = tip;
     trees.set(at, { ...trees.get(at), message: "one\nother\n" });
     sent = [];
@@ -164,8 +156,6 @@ test("/fix stacked on Bitbucket Cloud and Data Center", async (ctx) => {
     ctx.diagnostic("Cloud: forks, unsafe paths, executables, a moved branch and redirects are refused");
   }
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // Bitbucket Data Center
   {
     const repo = "bitbucketdc~PROJ/app", url = "https://bb.corp/projects/PROJ/repos/app/pull-requests/7";
     const API = "https://bb.corp/rest/api/latest/projects/PROJ/repos/app";
@@ -182,7 +172,6 @@ test("/fix stacked on Bitbucket Cloud and Data Center", async (ctx) => {
       if (path.startsWith("/pull-requests/7/commits")) return { values: [{ id: HEAD, message: "m" }], isLastPage: true };
       if (key === "POST /pull-requests/7/comments") return { id: 1 };
       if (path.startsWith("/pull-requests?state=OPEN&at=refs%2Fheads%2Ffix-tax")) return { values: prs, isLastPage: true };
-      // the text filter matches longer names too
       if (path.startsWith("/branches?filterText=codeotter%2Ffix-7-abc1234")) return { values: [{ displayId: `${BRANCH}-old`, latestCommit: sha(9) }, ...(tip ? [{ displayId: BRANCH, latestCommit: tip }] : [])], isLastPage: true };
       if (key === "POST /branches") { tip = String(s.json?.startPoint); return { displayId: s.json?.name, latestCommit: tip }; }
       const raw = /^\/raw\/([^?]+)\?at=([0-9a-f]{40})$/.exec(path);
@@ -223,7 +212,6 @@ test("/fix stacked on Bitbucket Cloud and Data Center", async (ctx) => {
     assert.deepEqual(writes().map((s) => `${s.method} ${s.url}`), [`PUT ${API}/pull-requests/8`, `POST ${API}/pull-requests/7/comments`], "an edit that changes nothing would be a 409");
     assert.deepEqual(Object.keys(writes()[0].json || {}), ["version", "title", "description", "reviewers"]);
     assert.deepEqual([writes()[0].json?.version, writes()[0].json?.reviewers], [4, [{ user: { name: "lead" } }]]);
-    // the fix branch lacks one of the files (the PR added it later): it is created there, with no source commit
     const at = tip;
     trees.set(at, { "src/cart.js": fixedText["src/cart.js"] });
     sent = [];

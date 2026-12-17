@@ -1,6 +1,4 @@
-// Webhooks and the shared PR queue: signature checks, delivery de-duplication, routing into the queue, review retries,
-// comment commands once (webhook or poll), forge hook registration. Runs the real <pr-events>..</forge-hooks> blocks from
-// server.ts with storage, forges, gh and the review engines stubbed.
+// Webhooks and the shared pull request queue.
 import assert from "node:assert";
 import { createHmac, timingSafeEqual, randomBytes } from "node:crypto";
 import { test } from "node:test";
@@ -8,7 +6,6 @@ import { serverBlocks } from "./helpers/server-blocks.ts";
 import { makeForge, secretMatches, type ForgeConfig } from "../core/forges.ts";
 import { skipReason } from "../core/repo-rules.ts";
 
-// What the evaluated blocks return, as far as the tests use it.
 type Headers = Record<string, string | undefined>;
 type Failure = { sha?: string; at: number; tries: number; error?: string };
 interface Queue {
@@ -40,7 +37,6 @@ function load({ scoreFails = false, repos = ["acme/app", "gitea~acme/lib", "bitb
     azure: { kind: "azure", label: "Azure DevOps", fixed: true, url: "https://dev.azure.com", token: "t", orgs: ["contoso"] },
   };
   const FORGE_API = Object.fromEntries(Object.keys(FORGES).map((id) => [id, makeForge(id, FORGES[id] as ForgeConfig)]));
-  // the git server API behind the adapters: Gitea's repository hooks
   const stubFetch: typeof fetch = async (url, init = {}) => {
     const method = init.method || "GET";
     const path = new URL(String(url)).pathname.replace(/^\/api\/v1\//, "");
@@ -103,10 +99,8 @@ async function deliver(api: Queue, src: string, { event, body, secret, delivery 
   const { status, body: reply } = await api.handleWebhook(src, headers, raw);
   return { statusCode: status, body: reply };
 }
-// Wait for the PR queue to drain, then a few ticks for work that runs outside it (comment commands).
 const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending(); i++) await new Promise((r) => setTimeout(r, 5)); await new Promise((r) => setTimeout(r, 30)); };
 
-// signatures
 {
   const { verifySignature } = load();
   assert.ok(verifySignature("s", Buffer.from("x"), sign("s", "x")));
@@ -117,7 +111,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ HMAC-SHA256 signatures, with and without the sha256= prefix");
 }
 
-// refusals happen before any work
 {
   const api = load();
   const pr = { action: "opened", repository: { full_name: "acme/app" }, pull_request: { number: 7, html_url: "https://github.com/acme/app/pull/7", head: { sha: "a".repeat(40) } } };
@@ -132,7 +125,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ bad signature 401, bad JSON 400, unconfigured forge 404, missing secret 503, nothing runs");
 }
 
-// the GitHub Action signs with the instance's action secret and posts the workflow's own event payload
 {
   const api = load();
   api.settings.set("githubApp", { actionSecret: "act-secret" });
@@ -143,14 +135,13 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ GitHub Action deliveries signed with the action secret are queued like App deliveries");
 }
 
-// a pull_request delivery is accepted, de-duplicated and reviewed once per head
 {
   const api = load();
   const pr = { action: "synchronize", repository: { full_name: "acme/app" }, pull_request: { number: 7, html_url: "https://github.com/acme/app/pull/7", head: { sha: "a".repeat(40) }, draft: false, labels: [] } };
   const res = await deliver(api, "github", { event: "pull_request", body: pr, secret: "gh-secret", delivery: "d1" });
   assert.strictEqual(res.statusCode, 202);
-  await deliver(api, "github", { event: "pull_request", body: pr, secret: "gh-secret", delivery: "d1" }); // GitHub redelivery
-  await deliver(api, "github", { event: "pull_request", body: pr, secret: "gh-secret", delivery: "d2" }); // same head, new delivery
+  await deliver(api, "github", { event: "pull_request", body: pr, secret: "gh-secret", delivery: "d1" });
+  await deliver(api, "github", { event: "pull_request", body: pr, secret: "gh-secret", delivery: "d2" });
   await settle(api);
   assert.deepStrictEqual(api.calls, [["score", "https://github.com/acme/app/pull/7", "acme/app"], ["sync", "https://github.com/acme/app/pull/7"]]);
   assert.strictEqual((api.settings.get("autoReviewed") as Record<string, string>)["https://github.com/acme/app/pull/7"], "a".repeat(40));
@@ -161,7 +152,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ pull_request accepted with 202, duplicate delivery and same head ignored, head reviewed once");
 }
 
-// ignored events and repositories
 {
   const api = load();
   const mk = (over: Record<string, unknown>) => ({ action: "opened", repository: { full_name: "acme/app" }, pull_request: { number: 1, html_url: "https://github.com/acme/app/pull/1", head: { sha: "b".repeat(40) } }, ...over });
@@ -173,18 +163,16 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   await deliver(api, "github", { event: "ping", body: { zen: "x" }, secret: "gh-secret" });
   await deliver(api, "github", { event: "installation_repositories", body: { action: "added" }, secret: "gh-secret" });
   await settle(api);
-  // a close only queues the learned-rules read of the pull request's threads (final: open findings count as ignored)
   assert.deepStrictEqual(api.calls, [["feedback", "acme/app", "https://github.com/acme/app/pull/1", true]]);
   console.log("✓ other repositories, labeled, drafts, bad SHAs, ping and installation events run nothing; closed queues learned-rules feedback only");
 }
 
-// a failed review is retried, not marked done
 {
   const api = load({ scoreFails: true });
   const p = { url: "https://github.com/acme/app/pull/9", headRefOid: "c".repeat(40) };
   api.enqueuePr("acme/app", p);
   await settle(api);
-  api.enqueuePr("acme/app", p); // poll two minutes later: inside the retry window
+  api.enqueuePr("acme/app", p);
   await settle(api);
   const failures = () => api.settings.get("autoReviewFailed") as Record<string, Failure>;
   const failed = failures()[p.url];
@@ -207,7 +195,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ failed reviews retry three times, ten minutes apart, and a new head starts over");
 }
 
-// comment commands run once, whether the webhook or the poll sees the comment first
 {
   const api = load();
   const c = { id: 55, body: "/review", html_url: "https://github.com/acme/app/pull/7#issuecomment-55", created_at: "2026-11-01T10:00:00Z", author_association: "MEMBER" };
@@ -215,7 +202,7 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   await deliver(api, "github", { event: "issue_comment", body, secret: "gh-secret", delivery: "e1" });
   await deliver(api, "github", { event: "issue_comment", body, secret: "gh-secret", delivery: "e2" });
   await deliver(api, "github", { event: "issue_comment", body: { ...body, action: "edited" }, secret: "gh-secret" });
-  await deliver(api, "github", { event: "issue_comment", body: { ...body, issue: { number: 3 } }, secret: "gh-secret" }); // an issue, not a PR
+  await deliver(api, "github", { event: "issue_comment", body: { ...body, issue: { number: 3 } }, secret: "gh-secret" });
   await settle(api);
   assert.deepStrictEqual(api.calls, [["command", "acme/app", 55, "review"]]);
   assert.ok(!api.HANDLED_COMMENTS.has("acme/app#56"));
@@ -233,7 +220,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ a command comment runs once, never for issues, outsiders or when commands are off");
 }
 
-// Gitea: hex signature without prefix, synchronized action, PR comments flagged with is_pull
 {
   const api = load();
   const body = { action: "synchronized", repository: { full_name: "acme/lib" }, pull_request: { number: 4, head: { sha: "e".repeat(40) } } };
@@ -246,7 +232,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ Gitea deliveries: hex signature, synchronized, is_pull comments, per-forge secrets");
 }
 
-// forge hooks are registered once per repository and removed when the repository leaves
 {
   const api = load();
   assert.strictEqual(await api.ensureForgeHook("gitea~acme/lib"), true);
@@ -265,7 +250,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ Forgejo/Gitea repository hooks: created once, secret generated once, removed with the repository");
 }
 
-// Bitbucket Cloud: X-Event-Key, X-Request-UUID and an X-Hub-Signature with the sha256= prefix
 {
   const api = load();
   const repo = { full_name: "team/app", links: { html: { href: "https://bitbucket.org/team/app" } } };
@@ -277,7 +261,7 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   };
   assert.strictEqual((await send("pullrequest:updated", { pullrequest: pr, repository: repo }, "gt-secret")).statusCode, 401, "another forge's secret");
   assert.strictEqual((await send("pullrequest:updated", { pullrequest: pr, repository: repo }, "bb-secret", "u1")).statusCode, 202);
-  await send("pullrequest:updated", { pullrequest: pr, repository: repo }, "bb-secret", "u1"); // redelivery
+  await send("pullrequest:updated", { pullrequest: pr, repository: repo }, "bb-secret", "u1");
   await send("pullrequest:fulfilled", { pullrequest: { ...pr, state: "MERGED" }, repository: repo });
   await send("pullrequest:updated", { pullrequest: { ...pr, state: "DECLINED" }, repository: repo });
   const other = { full_name: "team/other", links: { html: { href: "https://bitbucket.org/team/other" } } };
@@ -289,7 +273,6 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   console.log("✓ Bitbucket deliveries: signed, de-duplicated, open PRs only, onboarded repositories only, comment commands");
 }
 
-// Azure DevOps: no signature, the secret in X-CodeOtter-Secret; event and delivery id come from the body
 {
   const api = load();
   const repository = { webUrl: "https://dev.azure.com/contoso/Web%20Shop/_git/api" };
@@ -303,7 +286,7 @@ const settle = async (api: Queue) => { for (let i = 0; i < 100 && api.pending();
   assert.strictEqual((await send(updated, "az-secre")).statusCode, 401, "a prefix of the secret is not the secret");
   assert.strictEqual((await send(updated, "bb-secret")).statusCode, 401);
   assert.strictEqual((await send(updated)).statusCode, 202);
-  await send(updated); // same notification id
+  await send(updated);
   await send({ id: "evt-2", eventType: "git.pullrequest.updated", resource: { ...pr, status: "completed" } });
   await send({ id: "evt-3", eventType: "git.pullrequest.updated", resource: { ...pr, repository: { webUrl: "https://dev.azure.com/contoso/Web%20Shop/_git/other" } } });
   await send({ id: "evt-4", eventType: "ms.vss-code.git-pullrequest-comment-event", resource: { pullRequest: pr, comment: { id: 2, content: "/ask why", publishedDate: "2026-11-02T10:00:00Z", author: { id: "u-1", uniqueName: "lead@contoso.com" }, _links: { threads: { href: "https://dev.azure.com/contoso/_apis/git/repositories/r1/pullRequests/31/threads/77" } } } } });

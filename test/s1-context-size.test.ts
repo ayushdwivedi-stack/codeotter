@@ -1,5 +1,4 @@
-// Hosted System One input size (#165): the Model provider page's context size reaches the request, and a
-// `max_tokens_exceeded` answer is retried once with the compact digest local models get, then fails as before.
+// Hosted System One input size.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +12,7 @@ test("hosted System One: context size setting and one compact retry", async (ctx
   delete process.env.TYPESAFE_API_KEY;
   const realFetch = globalThis.fetch;
   const states: Record<string, unknown>[] = [];
-  let reject = 0; // how many requests answer max_tokens_exceeded before answering
+  let reject = 0;
   globalThis.fetch = async (input, init) => {
     assert.equal(String(input), "https://api.typesafe.ai/v1/systemone");
     const body = JSON.parse(String(init?.body)) as { state: Record<string, unknown>; questions: Record<string, { type: string }> };
@@ -49,7 +48,6 @@ test("hosted System One: context size setting and one compact retry", async (ctx
   assert.equal(ok.scores.quality, 75);
   ctx.diagnostic("the configured context size bounds the diff sent to the hosted model");
 
-  // No context size saved (today's default): the full 80,000-character diff, then the 12,000-character digest.
   const plain = { ...c, contextChars: undefined };
   states.length = 0;
   reject = 1;

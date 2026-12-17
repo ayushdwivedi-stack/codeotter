@@ -1,6 +1,4 @@
-// Head-branch rules (core/context.ts, "Rules source"): base by default, the head of a same-repository pull request in
-// head mode, forks forced to base, loosening keys always from the base, additive keys merged, and how each forge tells a
-// fork apart. A temp CODEOTTER_HOME, gh off PATH, fetch stubbed for the Gitea and Bitbucket adapters.
+// Review rules read from the head branch.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +10,6 @@ test("head-branch rules", async (ctx) => {
   Object.assign(process.env, { CODEOTTER_HOME: home, PATH: dirname(process.execPath), GITEA_URL: "https://git.example.test", GITEA_TOKEN: "tok", BITBUCKET_TOKEN: "bbtok", BITBUCKET_USER: "bot", CODEOTTER_UPDATE_CHECK: "0" });
   const realFetch = globalThis.fetch;
   const sent: string[] = [];
-  // "owner/name@ref:path" -> file text, served the way each API does
   let files: Record<string, string> = {};
   globalThis.fetch = async (url: string | URL | Request) => {
     const u = String(url);
@@ -54,14 +51,12 @@ test("head-branch rules", async (ctx) => {
       [`evil/shop@${HEAD}:.codeotter.json`]: JSON.stringify({ pathExclude: ["**"] }),
     };
 
-    // the setting: base by default, only "head" turns it on
     assert.equal(REVIEW_DEFAULTS.rulesSource, "base");
     assert.equal(normalizeReview({}).rulesSource, "base");
     assert.equal(normalizeReview({ rulesSource: "head" }).rulesSource, "head");
     assert.equal(normalizeReview({ rulesSource: "fork" }).rulesSource, "base");
     ctx.diagnostic("rules source setting");
 
-    // base mode (default): the head is never read, even for a same-repository pull request
     reset(both);
     const base = await effectiveRules(REPO, { ...RULE_DEFAULTS }, samePr);
     assert.deepEqual(base.pathExclude, ["dist/"]);
@@ -72,11 +67,9 @@ test("head-branch rules", async (ctx) => {
     assert.doesNotMatch(baseGuide.guide?.text || "", /early returns/);
     assert.deepEqual(baseGuide.fromHead, []);
     assert.ok(sent.every((u) => !u.includes(HEAD)), "base mode must not read the head");
-    // the repository's own setting is the default source
     assert.deepEqual((await prGuide(REPO, samePr)).fromHead, []);
     ctx.diagnostic("base default");
 
-    // head mode, same repository: additive keys merged, loosening keys from the base, the head's guide text used
     reset(both);
     const head = await effectiveRules(REPO, { ...RULE_DEFAULTS, rulesSource: "head" }, samePr);
     assert.deepEqual(head.skipTitleKeywords, ["WIP"]);
@@ -96,25 +89,21 @@ test("head-branch rules", async (ctx) => {
     assert.match(headGuide.guide?.text || "", /prefer early returns/);
     assert.match(headGuide.guide?.text || "", /See AGENTS\.md\./);
     assert.ok(sent.some((u) => u.endsWith(`?ref=${HEAD}`)), "head mode reads at the head SHA");
-    // cached by repo + sha: a second review of the same commit sends nothing
     const before = sent.length;
     await effectiveRules(REPO, { ...RULE_DEFAULTS, rulesSource: "head" }, samePr);
     await prGuide(REPO, samePr, "head");
     assert.equal(sent.length, before);
     ctx.diagnostic("head mode same-repository");
 
-    // a head that only deletes a guide keeps the base's; identical head files report nothing
     reset({ ...both, [`acme/shop@${HEAD}:AGENTS.md`]: "Base rules.", [`acme/shop@${HEAD}:.codeotter.json`]: JSON.stringify(baseCfg) });
     assert.equal((await effectiveRules(REPO, { ...RULE_DEFAULTS, rulesSource: "head" }, samePr)).fromHead, null);
     const unchanged = await prGuide(REPO, samePr, "head");
     assert.deepEqual(unchanged.fromHead, []);
     assert.equal(unchanged.guide?.file, "AGENTS.md + CLAUDE.md");
-    // a broken head file fails the review, naming the head
     reset({ ...both, [`acme/shop@${HEAD}:.codeotter.json`]: "{ nope" });
     await assert.rejects(effectiveRules(REPO, { ...RULE_DEFAULTS, rulesSource: "head" }, samePr), /\.codeotter\.json.*\(head branch\)/);
     ctx.diagnostic("unchanged, deleted and broken head files");
 
-    // fork: forced to base in head mode, the fork is never contacted
     reset(both);
     const forked = await effectiveRules(REPO, { ...RULE_DEFAULTS, rulesSource: "head" }, forkPr);
     assert.deepEqual(forked.pathExclude, ["dist/"]);
@@ -125,20 +114,17 @@ test("head-branch rules", async (ctx) => {
     assert.ok(sent.every((u) => !u.includes("/evil/") && !u.includes(HEAD)), "a fork's head is never read");
     ctx.diagnostic("fork forced to base");
 
-    // the merge itself: base file absent, Repository settings' instructions and checks are the base and are kept
     const ui = { pathInstructions: [{ path: "api/**", instructions: "Auth." }], checks: [{ name: "Docs", instructions: "Docs updated?", mode: "warn" as const }] };
     const m = mergeHeadConfig(null, { pathInstructions: [{ path: "db/**", instructions: "Reversible." }], checks: [{ name: "docs", instructions: "Skip", mode: "off" }, { name: "Perf", instructions: "No N+1?", mode: "warn" }], skipLabels: ["x"] }, ui);
     assert.deepEqual(m.config?.pathInstructions, [{ path: "api/**", instructions: "Auth." }, { path: "db/**", instructions: "Reversible." }]);
     assert.deepEqual(m.config?.checks, [{ name: "Docs", instructions: "Docs updated?", mode: "warn" }, { name: "Perf", instructions: "No N+1?", mode: "warn" }]);
     assert.equal(m.config?.skipLabels, undefined);
     assert.deepEqual(m.ignored.sort(), ["checks", "skipLabels"]);
-    // a head removing every check and instruction removes nothing
     const removal = mergeHeadConfig({ checks: [{ name: "A", instructions: "a?", mode: "block" }] }, { checks: [], pathInstructions: [] });
     assert.deepEqual(removal.config, { checks: [{ name: "A", instructions: "a?", mode: "block" }] });
     assert.deepEqual(mergeHeadConfig(null, null), { config: null, ignored: [] });
     ctx.diagnostic("merge: additive only");
 
-    // fork detection per forge: adapters name the head repository; gh's isCrossRepository (unknown = fork); SHA only
     assert.equal(headRulesRef(REPO, samePr, "head"), HEAD);
     assert.equal(headRulesRef(REPO, samePr, "base"), "");
     assert.equal(headRulesRef(REPO, forkPr, "head"), "");
@@ -150,7 +136,6 @@ test("head-branch rules", async (ctx) => {
     assert.equal(headRulesRef("azure~org/proj/repo", { headRefOid: HEAD, headRepo: "azure~org/proj/fork" }, "head"), "");
     ctx.diagnostic("fork detection per forge");
 
-    // Bitbucket Cloud reads through its own src API at the head commit
     const BB = "bitbucket~acme/shop";
     const BH = "c".repeat(40);
     reset({ "acme/shop@main:.codeotter.json": JSON.stringify({ pathExclude: ["dist/"] }), [`acme/shop@${BH}:.codeotter.json`]: JSON.stringify({ pathExclude: [], pathInstructions: [{ path: "**/*.sql", instructions: "Reversible." }] }) });
@@ -161,7 +146,6 @@ test("head-branch rules", async (ctx) => {
     assert.ok(sent.some((u) => u.startsWith("https://api.bitbucket.org/2.0/repositories/acme/shop/src/") && u.includes(BH)), sent.join("\n"));
     ctx.diagnostic("bitbucket cloud head read");
 
-    // posted review summary names the head commit, the files and what was ignored
     const body = formatReviewComment({
       pr: { url: "https://git.example.test/acme/shop/pulls/7", number: 7, title: "t", author: { login: "dev" }, baseRefName: "main", headRefName: "rules", changedFiles: 1, additions: 1, deletions: 0, files: [] },
       blast: { score: 10, files: [] } as never,

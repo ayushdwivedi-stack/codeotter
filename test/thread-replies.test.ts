@@ -1,6 +1,4 @@
-// Replies under CodeOtter's inline comments: webhook -> queue -> model -> reply in the thread, on GitHub (gh stubbed) and
-// Gitea (the real adapter against a stubbed fetch); learnings; and never answering itself, bots, outsiders or old threads.
-// Runs the real <pr-events>, <webhooks> and <thread-replies> blocks with storage, gh and the model stubbed.
+// Replies under inline comments.
 import assert from "node:assert";
 import { createHmac, timingSafeEqual, randomBytes } from "node:crypto";
 import { test } from "node:test";
@@ -82,7 +80,6 @@ function load({ ghComments = [] as Row[], giteaReviews = {} as Record<number, Ro
       if (args.includes("--slurp")) return JSON.stringify([ghComments]);
       return "{}";
     },
-    // replies are writes: posted as the GitHub App bot where installed (git.ts falls back to the operator)
     ghAsApp: async (repo: string, ...args: string[]) => { calls.push(["gh", ...args]); calls.push(["as-app", repo]); return "{}"; },
     audit: async (actor: { id: string }, action: string, target: string, detail: { command?: string }) => { calls.push(["audit", actor.id, action, target, detail.command]); },
     orgOfRepo: (r: string) => r.split("/")[0],
@@ -105,7 +102,6 @@ async function deliver(api: Api, src: string, event: string, body: unknown, secr
 const settle = async (api: Api) => { for (let i = 0; i < 200 && api.pending(); i++) await new Promise((r) => setTimeout(r, 5)); await new Promise((r) => setTimeout(r, 20)); };
 const ghPosts = (calls: unknown[][]) => calls.filter((c) => c[0] === "gh" && c.includes("POST"));
 
-// GitHub: the thread as the REST API lists it, and the webhook for the latest reply
 const root = { id: 100, body: MARK, path: "src/cart.js", line: 3, diff_hunk: "@@ -1,2 +1,3 @@\n+  return t * 1.15;", created_at: "2026-11-20T09:00:00Z", user: { id: 9, login: "otter", type: "User" }, author_association: "OWNER" };
 const reply = { id: 101, in_reply_to_id: 100, body: "This is intentional: NZ GST is fixed.", path: "src/cart.js", line: 3, created_at: now(), user: { id: 7, login: "dev", type: "User" }, author_association: "MEMBER" };
 const hook = (c: Row, action = "created") => ({ action, repository: { full_name: "acme/app" }, pull_request: { number: 7, html_url: "https://github.com/acme/app/pull/7" }, comment: c });
@@ -127,7 +123,6 @@ const hook = (c: Row, action = "created") => ({ action, repository: { full_name:
   ctx.diagnostic("GitHub: webhook -> queue -> model -> reply in the thread");
 }
 
-// loops and noise: our own reply, a bot, an edit, a top-level review comment, outsiders, commands off
 {
   const ours = { ...reply, id: 102, body: "<!-- codeotter:reply -->\nFair point", user: { id: 9, login: "otter", type: "User" } };
   const bot = { ...reply, id: 103, body: "LGTM", user: { id: 5, login: "dependabot[bot]", type: "Bot" } };
@@ -139,10 +134,8 @@ const hook = (c: Row, action = "created") => ({ action, repository: { full_name:
   await settle(api);
   assert.strictEqual(api.prompts.length, 0);
   assert.strictEqual(ghPosts(api.calls).length, 0);
-  // even if a bot's delivery got through, the thread scan sees the last comment is not a person's
   assert.strictEqual(await api.answerReplies("acme/app", 7, "103"), 0);
   assert.strictEqual(await api.answerReplies("acme/app", 7, ""), 0);
-  // a thread that is not rooted in a CodeOtter comment
   const human = load({ ghComments: [{ ...root, body: "nit: rename" }, reply] });
   assert.strictEqual(await human.answerReplies("acme/app", 7, "101"), 0);
   const outsider = load({ ghComments: [root, reply], trusted: false });
@@ -158,7 +151,6 @@ const hook = (c: Row, action = "created") => ({ action, repository: { full_name:
   ctx.diagnostic("never answers itself, bots, edits, other threads, outsiders, twice, or with commands off");
 }
 
-// learnings: an explicit remember is recorded without the model; a dismissal is offered, not recorded
 {
   const remember = { ...reply, body: "@codeotter remember `GST is fixed at 15% in cart totals`" };
   const api = load({ ghComments: [root, remember], learnings: ["older rule"] });
@@ -169,7 +161,6 @@ const hook = (c: Row, action = "created") => ({ action, repository: { full_name:
   const offer = load({ ghComments: [root, reply], answer: '{"answer":"Understood.","dismissed":true,"learning":"Do not flag the fixed GST rate in cart totals"}' });
   await offer.answerReplies("acme/app", 7, "101");
   assert.deepStrictEqual(offer.saved.learnings, []);
-  // both are pushback on the finding: signal for learned rules; a reply the model does not read as pushback is not
   assert.deepStrictEqual(api.calls.find((c) => c[0] === "pushback"), ["pushback", "acme/app", "https://github.com/acme/app/pull/7"]);
   assert.ok(offer.calls.some((c) => c[0] === "pushback"));
   const plainReply = load({ ghComments: [root, reply] });
@@ -182,7 +173,6 @@ const hook = (c: Row, action = "created") => ({ action, repository: { full_name:
   ctx.diagnostic("remember records a learning; a dismissal offers one; a model failure is said in the thread");
 }
 
-// Gitea: a review event names no comment, so the PR's threads are scanned; CodeOtter's comments are the token's
 {
   const g = (id: number, user: Row, body: string, created_at = now()) => ({ id, body, user, path: "src/cart.js", position: 3, diff_hunk: "@@ +1,3 @@", created_at });
   const otter = { id: 1, login: "otter-bot" }, dev = { id: 7, login: "dev" };
@@ -195,7 +185,6 @@ const hook = (c: Row, action = "created") => ({ action, repository: { full_name:
   assert.strictEqual(posts[0][2], "repos/acme/lib/pulls/4/reviews");
   assert.deepStrictEqual((posts[0][3] as { comments: Row[] }).comments, [{ path: "src/cart.js", new_position: 3, old_position: 0, body: "<!-- codeotter:reply -->\nFair point, the rate comes from config." }]);
   assert.deepStrictEqual(api.calls.find((c) => c[0] === "trusted"), ["trusted", "dev", undefined]);
-  // our reply is now the thread's last comment: a second event answers nothing
   const after = load({ giteaReviews: { 11: [g(1, otter, MARK, "2026-11-20T09:00:00Z")], 12: [g(2, dev, "Why?")], 14: [g(5, otter, "<!-- codeotter:reply -->\nBecause.")] } });
   await deliver(after, "gitea", "pull_request_comment", { action: "created", is_pull: true, repository: { full_name: "acme/lib" }, issue: { number: 4 }, comment: { id: 5, body: "Because." } }, "gt-secret");
   await settle(after);

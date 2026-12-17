@@ -16,7 +16,6 @@ assert(faviconSixel(48).endsWith('\x1b\\'));
 const previous = process.env.CODEOTTER_IMAGE;
 delete process.env.CODEOTTER_IMAGE;
 try {
-  // A stub of the blessed screen and program: only what the icon reads and listens to.
   let output = '';
   const program = Object.assign(new EventEmitter(), { flush: () => {}, output: { isTTY: true, write: (text: string) => { output += text; } } });
   const screen: EventEmitter & { program: typeof program } = Object.assign(new EventEmitter(), { program });

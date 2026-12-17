@@ -1,9 +1,4 @@
-// Enterprise SSO against a live Keycloak: the real server (node core/server.ts) and the real PocketBase in a throwaway
-// home, with every sign-in driven through the redirects a browser follows (start, Keycloak's login form, callback).
-// Opt-in (CODEOTTER_LIVE_DOCKER=1, or `pnpm test:sso`); needs .pb/pocketbase[.exe] (or TEST_PB_BIN) and Docker, or a
-// Keycloak that is already running: CODEOTTER_KEYCLOAK_URL with CODEOTTER_KEYCLOAK_ADMIN ("user:password"). Otherwise
-// skipped. Written: a throwaway container, or two realms deleted at the end; two child processes on free ports; a temp
-// directory.
+// Enterprise SSO against a live Keycloak.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -46,7 +41,6 @@ async function until(what: string, seconds: number, ok: () => Promise<boolean>) 
     await new Promise((r) => setTimeout(r, 500));
   }
 }
-// A browser for one person: cookies per origin, redirects handed back to the caller.
 function browser() {
   const jar = new Map<string, Map<string, string>>();
   return async (url: string, init: RequestInit = {}): Promise<Response> => {
@@ -85,7 +79,6 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
     const [appPort, pbPort] = [await freePort(), await freePort()];
     const appUrl = `http://localhost:${appPort}`, pbUrl = `http://127.0.0.1:${pbPort}`;
 
-    // ---- PocketBase, as bin/start.sh runs it, and the app ----
     const dirs = ["--dir", join(home, "pb_data"), "--migrationsDir", join(ROOT, "core", "pb_migrations")];
     const pbAdmin = { PB_ADMIN_EMAIL: "admin@codeotter.test", PB_ADMIN_PASSWORD: password };
     execFileSync(POCKETBASE, ["superuser", "upsert", pbAdmin.PB_ADMIN_EMAIL, password, ...dirs], { stdio: "pipe", windowsHide: true });
@@ -100,7 +93,6 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
     };
     let app = await startApp();
 
-    // ---- what is stored: accounts, identities and settings, read as PocketBase's superuser ----
     const su = await (await fetch(`${pbUrl}/api/collections/_superusers/auth-with-password`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ identity: pbAdmin.PB_ADMIN_EMAIL, password }) })).json() as { token: string };
     const pb = async <T>(path: string, method = "GET", body?: unknown): Promise<T> => {
       const r = await fetch(`${pbUrl}/api/collections/${path}`, { method, headers: { authorization: su.token, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -111,7 +103,6 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
     const identities = async () => (await pb<{ items: Identity[] }>("_externalAuths/records?perPage=200")).items;
     const setting = async <T>(key: string) => (await pb<{ items: { value: T }[] }>(`settings/records?filter=${encodeURIComponent(`key="${key}"`)}`)).items[0]?.value;
 
-    // ---- Keycloak: a realm, a confidential client and its people ----
     await until("Keycloak", 180, async () => (await fetch(`${keycloak}/realms/master/.well-known/openid-configuration`)).ok);
     const kc = async (method: string, path: string, body?: unknown): Promise<Json[]> => {
       const t = await (await fetch(`${keycloak}/realms/master/protocol/openid-connect/token`, { method: "POST", body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: kcUser, password: kcPassword }) })).json() as { access_token: string };
@@ -131,7 +122,6 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
     const version = ((await kc("GET", "/serverinfo")) as unknown as { systemInfo?: { version?: string } }).systemInfo?.version;
     ctx.diagnostic(`Keycloak ${version} at ${keycloak}: a realm with a confidential client that requires PKCE`);
 
-    // ---- one sign-in, as a browser does it ----
     async function signIn(email: string): Promise<SignIn> {
       const go = browser();
       const start = await go(`${appUrl}/api/auth/start?provider=sso&back=/settings/accounts`);
@@ -160,9 +150,8 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
       assert.equal((await identities()).length, links.length, `${why}: its identity is deleted`);
     }
 
-    // ---- settings, saved the way the page posts its table ----
     const visitor = browser();
-    let admin = visitor; // the owner's browser once someone has signed in
+    let admin = visitor;
     const settings = async (page: string, body?: unknown, go = admin) => {
       const r = await go(`${appUrl}/api/settings/${page}`, { headers: { "content-type": "application/json" }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
       return { status: r.status, body: await r.json() as Json & { error?: string } };
@@ -231,8 +220,6 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
     ctx.diagnostic("an unverified email and a domain outside the list are refused, account and identity deleted");
 
     {
-      // PocketBase never takes an unverified email, so its half of the check hides the other. Here it holds a verified one
-      // (a refused account it failed to delete) and only Keycloak's own claim says unverified.
       assert.equal((await invite("frank@acme.test")).status, 200);
       const [frank] = await kc("GET", `/realms/${acme}/users?email=frank@acme.test&exact=true`);
       const left = await pb<Account & { collectionId: string }>("users/records", "POST", { email: "frank@acme.test", verified: true, password, passwordConfirm: password });
@@ -256,7 +243,6 @@ test("enterprise SSO on a live Keycloak", { skip: skip || false, timeout: 10 * 6
     ctx.diagnostic("auto-admit: an allowed domain enters as developer with no repositories; unverified and foreign emails do not");
 
     {
-      // GitHub stands for "the other providers": its authorize URL is built here, GitHub itself is never contacted
       assert.equal((await saveProvider("github", { clientId: "other-provider", clientSecret: "unused" })).status, 200);
       assert.deepEqual((await loginPage()).map((p) => p.id), ["github", "sso"]);
       assert.equal((await startStatus("github")).status, 200);

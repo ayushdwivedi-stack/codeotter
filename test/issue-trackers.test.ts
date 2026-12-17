@@ -1,5 +1,4 @@
-// Jira and Linear tickets as linked issues (core/trackers.ts): key detection, ADF to text, both fetchers, the settings
-// page, and that credentials only ever go to the configured Jira server or Linear's API. fetch is stubbed.
+// Jira and Linear tickets as linked issues.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,18 +30,14 @@ test("issue trackers", async (ctx) => {
   const linear = { apiKey: "lin_api_secret", teams: ["ENG"] };
   const s = { jira, linear };
 
-  // Detection: only configured keys, never UTF-8, SHA-256, ISO-8601 or other dash-number words.
   assert.deepEqual(ticketRefs({ title: "ABC-123: fix login", body: "Uses UTF-8 and SHA-256 per ISO-8601, see RFC-7231 and COVID-19." }, s), [{ tracker: "jira", key: "ABC-123" }]);
   assert.deepEqual(ticketRefs({ title: "Use UTF-8 everywhere", body: "SHA-256 digests, x86-64 builds, GPT-4 notes" }, s), []);
   assert.deepEqual(ticketRefs({ headRefName: "feature/abc-42-login" }, s), [{ tracker: "jira", key: "ABC-42" }]);
   assert.deepEqual(ticketRefs({ headRefName: "dharmesh/eng-7-cache" }, s), [{ tracker: "linear", key: "ENG-7" }]);
-  // prose needs the upper-case key; part of a longer word or a leading zero does not count
   assert.deepEqual(ticketRefs({ title: "abc-123 ZABC-1 ABC-0123 ABC-12x" }, s), []);
   assert.deepEqual(ticketRefs({ body: "Closes https://linear.app/acme/issue/DES-9/new-header" }, s), [{ tracker: "linear", key: "DES-9" }]);
   assert.deepEqual(ticketRefs({ title: "ABC-1 ABC-1 OPS-2 ENG-3 ABC-4" }, s).map((r) => r.key), ["ABC-1", "OPS-2", "ENG-3"]);
-  // nothing configured: nothing detected, even a Linear URL
   assert.deepEqual(ticketRefs({ title: "ABC-1", body: "https://linear.app/acme/issue/ENG-1" }, {}), []);
-  // keys listed without a connection do not count
   assert.deepEqual(ticketRefs({ title: "ABC-1" }, { jira: { projects: ["ABC"] } }), []);
   assert.deepEqual(trackerKeys("abc, Ops  eng"), ["ABC", "OPS", "ENG"]);
   assert.throws(() => trackerKeys("A"), /Not a project or team key/);
@@ -52,7 +47,6 @@ test("issue trackers", async (ctx) => {
   assert.throws(() => jiraBase("ftp://jira.acme.test"), /HTTP\(S\)/);
   ctx.diagnostic("ticket keys match configured projects and teams only; no false hits on UTF-8, SHA-256 and similar");
 
-  // ADF (Jira Cloud rich text) to plain text.
   const adf = { type: "doc", version: 1, content: [
     { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Goal" }] },
     { type: "paragraph", content: [{ type: "text", text: "Users sign in with " }, { type: "text", text: "SSO", marks: [{ type: "strong" }] }, { type: "hardBreak" }, { type: "mention", attrs: { text: "@Ana" } }] },
@@ -68,7 +62,6 @@ test("issue trackers", async (ctx) => {
   assert.equal(adfToText({ type: "text", text: 5 }), "");
   ctx.diagnostic("ADF converts to text: headings, paragraphs, lists, mentions, code; malformed nodes are empty");
 
-  // Jira Cloud: Basic email:token on REST v3, acceptance criteria found by field name, no redirects followed.
   reply = (url) => (url.startsWith("https://acme.atlassian.net/rest/api/3/issue/ABC-123?")
     ? json({ key: "ABC-123", names: { summary: "Summary", customfield_10035: "Acceptance Criteria" }, fields: { summary: "SSO login", description: adf, status: { name: "In Progress" }, labels: ["auth", 7], customfield_10035: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Given SSO, user lands on home" }] }] } } })
     : new Response("no", { status: 404 }));
@@ -86,23 +79,19 @@ test("issue trackers", async (ctx) => {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].auth, `Basic ${Buffer.from("dev@acme.test:jira-secret").toString("base64")}`);
   assert.equal(sent[0].redirect, "manual");
-  // Data Center: no email, a personal access token as Bearer on REST v2, wiki-markup description as is.
   sent = [];
   reply = (url) => (url.startsWith("https://jira.acme.test/jira/rest/api/2/issue/OPS-9?") ? json({ key: "OPS-9", fields: { summary: "Rotate keys", description: "h2. Steps\n* rotate" } }) : new Response("no", { status: 404 }));
   const dc = await fetchJiraTicket({ url: "https://jira.acme.test/jira", token: "pat", projects: ["OPS"] }, "OPS-9");
   assert.equal(dc?.body, "h2. Steps\n* rotate");
   assert.equal(dc?.state, "OPEN");
   assert.equal(sent[0].auth, "Bearer pat");
-  // a redirect is refused, never followed with the token
   reply = () => new Response(null, { status: 302, headers: { location: "https://evil.test/" } });
   await assert.rejects(fetchJiraTicket(jira, "ABC-1"), /redirect/);
-  // a malformed key never reaches the server
   sent = [];
   assert.equal(await fetchJiraTicket(jira, "ABC-1/../../x"), null);
   assert.equal(sent.length, 0);
   ctx.diagnostic("Jira Cloud and Data Center fetchers: auth scheme, API version, criteria field, redirects refused");
 
-  // Linear: API key as the Authorization header on api.linear.app GraphQL; criteria from the description's section.
   sent = [];
   reply = (url, body) => {
     assert.equal(url, "https://api.linear.app/graphql");
@@ -124,8 +113,6 @@ test("issue trackers", async (ctx) => {
   await assert.rejects(fetchLinearTicket(linear, "ENG-9"), /Entity not found/);
   ctx.diagnostic("Linear fetcher: GraphQL with the API key, criteria section, errors surfaced");
 
-  // linkedTickets: credentials go only to the configured Jira origin and Linear's API, whatever URLs the PR names.
-  // Results are cached briefly; a ticket that fails is left out.
   clearTicketCache();
   sent = [];
   reply = (url) => {
@@ -143,7 +130,6 @@ test("issue trackers", async (ctx) => {
   assert.equal(sent.length, before, "tickets come from the cache on the next review");
   ctx.diagnostic("credentials only reach the configured Jira server and api.linear.app; tickets cached");
 
-  // Settings → System → Issue trackers: a Provider · Server · Status table, tokens masked, saved through the row.
   const page = SETTINGS_PAGES.trackers;
   assert.equal(page.group, "admin");
   assert.equal(page.access, "admin");
@@ -154,12 +140,10 @@ test("issue trackers", async (ctx) => {
   const loaded = JSON.stringify(await page.load());
   assert.ok(!loaded.includes("jira-secret-9876") && !loaded.includes("lin_api_key_1234"), "tokens are never sent back to the browser");
   assert.ok(loaded.includes("9876") && loaded.includes('"Status"'));
-  // a blank token keeps the saved one; a new server needs a new token
   await page.save({ jira: { url: "https://acme.atlassian.net", email: "dev@acme.test", token: "", projects: "ABC" } });
   assert.equal((await store.getSetting("issueTrackers"))?.jira?.token, "jira-secret-9876");
   await assert.rejects(page.save({ jira: { url: "https://other.atlassian.net", token: "" } }), /new Jira URL/);
   await assert.rejects(page.save({ jira: { url: "https://acme.atlassian.net", projects: "UTF-8" } }), /Not a project/);
-  // Test actions call the configured tracker only
   sent = [];
   reply = (url) => (url === "https://acme.atlassian.net/rest/api/3/myself" ? json({ displayName: "Dev" }) : url === "https://api.linear.app/graphql" ? json({ data: { viewer: { name: "Lin" } } }) : new Response("no", { status: 404 }));
   const http = { setCookie() {} };
@@ -169,7 +153,6 @@ test("issue trackers", async (ctx) => {
   assert.equal((await store.getSetting("issueTrackers"))?.linear, undefined);
   ctx.diagnostic("Issue trackers page: saves through the table row, masks tokens, Test actions, clear");
 
-  // fetchLinkedIssues merges the saved trackers' tickets with forge issues (none here: no #refs).
   reply = (url) => (url.startsWith("https://acme.atlassian.net/rest/api/3/issue/ABC-3?") ? json({ key: "ABC-3", fields: { summary: "Three" } }) : new Response("no", { status: 404 }));
   const linked = await fetchLinkedIssues("acme/api", { number: 1, title: "ABC-3: tidy", body: "", headRefName: "main" });
   assert.deepEqual(linked.map((i) => [i.key, i.title]), [["ABC-3", "Three"]]);

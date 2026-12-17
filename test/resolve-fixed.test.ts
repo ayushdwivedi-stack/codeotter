@@ -1,5 +1,4 @@
-// Resolving CodeOtter's own inline comments that a later push fixed: the model check (<fixed-check> in engines.ts), GitHub's
-// GraphQL thread resolution (<resolve-fixed> in review.ts, gh stubbed) and the git server adapters (fetch stubbed).
+// Resolving inline comments that a later push fixed.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +18,6 @@ test("resolve fixed comments", async (ctx) => {
   const otherFinding: F = { file: "src/cart.js", line: 12, severity: "low", title: "Name is unclear", detail: "Rename t." };
   const delta = "diff --git a/src/cart.js b/src/cart.js\n--- a/src/cart.js\n+++ b/src/cart.js\n@@ -12 +12 @@\n-  return t * 1.15;\n+  return t * (1 + TAX_RATE);";
 
-  // --- model check ------------------------------------------------------------------------------------------------
   {
     const prompts: string[] = [];
     let s1Answer = 0.9;
@@ -41,7 +39,6 @@ test("resolve fixed comments", async (ctx) => {
     ctx.diagnostic("a model, not the title match, decides which comments a push fixed");
   }
 
-  // --- GitHub: GraphQL review threads -------------------------------------------------------------------------------
   {
     const calls: string[][] = [];
     const ourBody = "<!-- codeotter:suggestion:src/cart.js:12 -->\n🦦 **CodeOtter [HIGH]** — **Tax rate is hard-coded** (`src/cart.js:L12`)";
@@ -51,7 +48,6 @@ test("resolve fixed comments", async (ctx) => {
       { nodes: [thread("T1", ourBody), thread("T2", sameLineOther), thread("T3", ourBody, { isResolved: true })], pageInfo: { hasNextPage: true, endCursor: "c1" } },
       { nodes: [thread("T4", ourBody, { comments: { nodes: [{ body: ourBody, viewerDidAuthor: false }] } }), thread("T5", ourBody, { viewerCanResolve: false })], pageInfo: { hasNextPage: false, endCursor: null } },
     ];
-    // as the identity that posted the comments (the App bot where installed): ghAsApp
     const ghAsApp = async (repo: string, args: string[]) => {
       assert.equal(repo, "acme/shop");
       calls.push(args);
@@ -70,7 +66,6 @@ test("resolve fixed comments", async (ctx) => {
     ctx.diagnostic("GitHub: only open threads we wrote for the fixed finding are resolved; no resolve permission -> reply");
   }
 
-  // --- git server adapters -----------------------------------------------------------------------------------------
   const realFetch = globalThis.fetch;
   let routes: Route[] = [];
   let sent: Sent[] = [];
@@ -86,7 +81,6 @@ test("resolve fixed comments", async (ctx) => {
   const ours = (body: string) => body.includes("<!-- codeotter:suggestion:src/cart.js:12 -->") && body.includes("**Tax rate is hard-coded**");
   const MARK = "<!-- codeotter:suggestion:src/cart.js:12 -->\n**Tax rate is hard-coded**";
   try {
-    // Bitbucket Cloud: resolve endpoint; a 404 (older API) falls back to a reply
     {
       const bb = makeForge("bitbucket", { kind: "bitbucket", label: "Bitbucket", fixed: true, url: "https://bitbucket.org", token: "tok", user: "me@example.com" });
       const API = "https://api.bitbucket.org/2.0/repositories/team/app/pullrequests/5/comments";
@@ -110,7 +104,6 @@ test("resolve fixed comments", async (ctx) => {
       ctx.diagnostic("Bitbucket Cloud: own open inline comments resolved, reply where resolving is refused");
     }
 
-    // Azure DevOps: our active inline thread gets a reply and status fixed
     {
       const az = makeForge("azure", { kind: "azure", label: "Azure DevOps", fixed: true, url: "https://dev.azure.com", token: "pat", orgs: ["contoso"] });
       const G = "https://dev.azure.com/contoso/Web%20Shop/_apis/git/repositories/api/pullRequests/31/threads";
@@ -134,7 +127,6 @@ test("resolve fixed comments", async (ctx) => {
       ctx.diagnostic("Azure DevOps: own active inline thread set to fixed");
     }
 
-    // Bitbucket Data Center: threadResolved on 8.9+, a reply when the server ignores it
     {
       const dc = makeForge("bitbucketdc", { kind: "bitbucketdc", label: "Bitbucket Data Center", url: "https://git.example.com", token: "tok" });
       const P = "https://git.example.com/rest/api/latest/projects/OPS/repos/app/pull-requests/8";
@@ -159,7 +151,6 @@ test("resolve fixed comments", async (ctx) => {
       ctx.diagnostic("Bitbucket Data Center: thread resolved, reply on servers without threadResolved");
     }
 
-    // Gitea / Forgejo: no resolve API, so one PR comment lists the fixed comments
     {
       const gt = makeForge("gitea", { kind: "gitea", label: "Gitea", url: "https://gitea.example.com", token: "tok" });
       const R = "https://gitea.example.com/api/v1/repos/acme/shop";

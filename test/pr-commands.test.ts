@@ -1,5 +1,4 @@
-// PR comment commands: parsing, who may trigger, and what each command does. Runs the real <pr-commands> block from
-// server.ts with forge, gh, review and tool calls stubbed.
+// Pull request comment commands.
 import assert from "node:assert";
 import { serverBlock } from "./helpers/server-blocks.ts";
 import { makeForge } from "../core/forges.ts";
@@ -17,7 +16,6 @@ test("PR comment commands", async (ctx) => {
 
 const block = serverBlock("pr-commands");
 
-// The Forgejo side runs the real adapter from core/forges.ts against a stubbed fetch.
 const realFetch = globalThis.fetch;
 function load({ forgePermission = "write", forgeStatus = 0, toolFails = false } = {}) {
   const calls: unknown[][] = [];
@@ -69,7 +67,6 @@ assert.strictEqual(commentPrNumber({ html_url: "https://git.example/acme/shop/pu
 assert.strictEqual(commentPrNumber({ html_url: "https://github.com/acme/shop/issues/7#issuecomment-1" }), 0, "issues are ignored");
 ctx.diagnostic("only pull request comments");
 
-// Who may trigger.
 const gh = load();
 for (const [assoc, ok] of [["OWNER", true], ["MEMBER", true], ["COLLABORATOR", true], ["CONTRIBUTOR", false], ["NONE", false], [undefined, false]] as [string | undefined, boolean][]) {
   assert.strictEqual(await gh.commenterTrusted("acme/shop", { author_association: assoc }), ok, String(assoc));
@@ -81,7 +78,6 @@ assert.strictEqual(await load().commenterTrusted("forgejo~acme/shop", { user: { 
 await assert.rejects(load({ forgeStatus: 500 }).commenterTrusted("forgejo~acme/shop", { user: { login: "dev" } }));
 ctx.diagnostic("owners, members and collaborators only");
 
-// /review: forced re-review, then scores and review posted.
 const r = load();
 await r.runCommand("acme/shop", { id: 99, html_url: "https://github.com/acme/shop/pull/7#issuecomment-99" }, { cmd: "review", arg: "" });
 assert.deepStrictEqual(r.calls[0], ["gh", "api", "--method", "POST", "repos/acme/shop/issues/comments/99/reactions", "-f", "content=eyes"]);
@@ -89,7 +85,6 @@ assert.deepStrictEqual(r.calls[1], ["score", "https://github.com/acme/shop/pull/
 assert.deepStrictEqual(r.calls[2][3], { postScores: true, postReview: true });
 ctx.diagnostic("/review re-reviews and posts");
 
-// Tools: run with the argument, then post as a comment.
 const t = load();
 await t.runCommand("forgejo~acme/shop", { id: 5, html_url: "https://git.example/acme/shop/pulls/12#issuecomment-5" }, { cmd: "ask", arg: "why?" });
 assert.deepStrictEqual(t.calls[0], ["forge", "repos/acme/shop/issues/comments/5/reactions", { content: "eyes" }]);
@@ -99,7 +94,6 @@ assert.deepStrictEqual(t.calls.slice(1).map((c) => [c[0], c[1], c[2], c[3]]), [
 ]);
 ctx.diagnostic("tools run, then post");
 
-// /fix: suggestions from the patch, then a reply naming what was posted.
 const fx = load();
 await fx.runCommand("acme/shop", { id: 3, html_url: "https://github.com/acme/shop/pull/7#issuecomment-3" }, { cmd: "fix", arg: "2" });
 assert.deepStrictEqual(fx.calls.slice(1), [
@@ -108,13 +102,11 @@ assert.deepStrictEqual(fx.calls.slice(1), [
 ]);
 ctx.diagnostic("/fix posts suggestions and replies");
 
-// Failures are reported on the PR and rethrown for the log.
 const f = load({ toolFails: true });
 await assert.rejects(f.runCommand("acme/shop", { id: 1, html_url: "https://github.com/acme/shop/pull/7#x" }, { cmd: "improve", arg: "" }), /model said no/);
 assert.deepStrictEqual(f.calls.at(-1), ["comment", "https://github.com/acme/shop/pull/7", 7, "🦦 CodeOtter `/improve` failed: model said no"]);
 ctx.diagnostic("failures are replied to");
 
-// Comment listing goes to the right API with an encoded timestamp.
 const l = load();
 await l.commentsSince("acme/shop", "2026-10-04T10:00:00.000Z");
 await l.commentsSince("forgejo~acme/shop", "2026-10-04T10:00:00.000Z");

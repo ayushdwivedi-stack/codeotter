@@ -1,6 +1,4 @@
-// Context from related repositories (core/related.ts): Repository settings validation (same organization, same provider,
-// onboarded, at most 7), the search budget and the repo+SHA cache, failure isolation, and what a developer sees.
-// A temp CODEOTTER_HOME, gh off PATH, fetch stubbed for the GitLab adapter; nothing leaves the machine.
+// Review context from related repositories.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,13 +13,12 @@ test("related repositories", async (ctx) => {
   delete process.env.PB_URL;
   const realFetch = globalThis.fetch;
   const sent: string[] = [];
-  // project -> search term -> blobs; "fail" answers 500, "hang" never answers
   let blobs: Record<string, Record<string, { path: string; startline: number; data: string }[]> | "fail" | "hang"> = {};
   globalThis.fetch = async (url: string | URL | Request, init: RequestInit = {}) => {
     const u = String(url);
     sent.push(u);
     const m = u.match(/^https:\/\/gitlab\.example\.test\/api\/v4\/projects\/([^/]+)\/search\?scope=blobs&search=([^&]+)/);
-    if (/\/api\/v4\/projects\/[^/?]+$/.test(u)) return Response.json({ default_branch: "main" }); // Repository settings reads the guides
+    if (/\/api\/v4\/projects\/[^/?]+$/.test(u)) return Response.json({ default_branch: "main" });
     if (!m) return new Response("not found", { status: 404 });
     const project = decodeURIComponent(m[1]);
     const rows = blobs[project];
@@ -36,7 +33,6 @@ test("related repositories", async (ctx) => {
     const { reviewConfig } = await import("../core/context.ts");
     const { extractChangedSymbols, blastRadius } = await import("../core/diff.ts");
 
-    // <settings>
     const REPO = "gitlab~acme/api";
     const onboarded = ["gitlab~acme/api", "gitlab~acme/web", "gitlab~acme/ops", "gitlab~other/web", "gitea~acme/web", "acme/web",
       ...[1, 2, 3, 4, 5, 6].map((i) => `gitlab~acme/svc${i}`)];
@@ -53,7 +49,6 @@ test("related repositories", async (ctx) => {
     assert.deepEqual(rel.usableRelated(REPO, ["gitlab~acme/web", "gitlab~acme/gone", "gitlab~other/web"], onboarded), ["gitlab~acme/web"]);
     ctx.diagnostic("validation: onboarded, same organization, same provider, not itself, at most 7; offboarded repositories drop at review time");
 
-    // through the Repository settings page: stored in repoSettings[repo].review, read back through reviewConfig
     await store.setSetting("repos", onboarded);
     const page = SETTINGS_PAGES.repo;
     const loaded = await page.load({ org: "gitlab~acme", repo: REPO });
@@ -68,16 +63,12 @@ test("related repositories", async (ctx) => {
     assert.deepEqual((await reviewConfig(REPO)).related, ["gitlab~acme/web", "gitlab~acme/ops"], "a refused save changes nothing");
     assert.deepEqual((await reviewConfig("gitlab~acme/web")).related, [], "defaults to none");
     ctx.diagnostic("Repository settings: multiselect of in-scope repositories, saved in repoSettings[repo].review, refused saves keep the old list");
-    // </settings>
 
-    // <symbols>
     const diff = "diff --git a/src/cart.ts b/src/cart.ts\n--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1,3 +1,3 @@\n-export function totalPrice(items) {\n+export function totalPrice(items, tax) {\n+  const helperInternal = (x) => x;\n+export const formatCart = (c) => c;";
     assert.deepEqual(extractChangedSymbols(diff, true), ["totalPrice", "formatCart"]);
     assert.ok(extractChangedSymbols(diff).includes("helperInternal"));
     ctx.diagnostic("symbols: exported declarations on changed lines");
-    // </symbols>
 
-    // <search>
     const blob = (path: string, startline: number, data: string) => ({ path, startline, data });
     blobs = {
       "acme/web": {
@@ -105,9 +96,7 @@ test("related repositories", async (ctx) => {
     const few = await rel.relatedImpact(["gitlab~acme/web"], ["totalPrice", "formatCart", "a1", "a2", "a3", "a4", "a5"], "c".repeat(40), { ...budget, symbols: 1 });
     assert.ok(few.relatedCallers.every((c) => c.symbol === "totalPrice"), "symbol budget");
     ctx.diagnostic("search: word-matched hits, per-repository and total hit budgets, symbol budget, cached by repository + head SHA");
-    // </search>
 
-    // <isolation>
     blobs["acme/ops"] = "fail";
     blobs["acme/svc1"] = "hang";
     const started = Date.now();
@@ -123,9 +112,7 @@ test("related repositories", async (ctx) => {
     const none = await rel.relatedImpact(["gitlab~acme/web"], [], "e".repeat(40), budget);
     assert.equal(none.related[0].status, "skipped");
     ctx.diagnostic("isolation: failed, timed-out, unconfigured and gh-less repositories are reported per repository; the rest still count");
-    // </isolation>
 
-    // <viewer>
     const record: { outsideDiffImpact: OutsideImpact } = { outsideDiffImpact: { symbols: ["totalPrice"], callers: [], outsideCallers: 0, uniqueFiles: 0, formatted: "",
       related: [{ repo: "gitlab~acme/web", status: "ok", callers: 2, files: 2 }, { repo: "gitlab~acme/ops", status: "ok", callers: 3, files: 3 }],
       relatedCallers: [
@@ -148,9 +135,7 @@ test("related repositories", async (ctx) => {
     assert.equal(rel.forViewer(plain, []), plain);
     assert.deepEqual(rel.relatedCount(record.outsideDiffImpact), { usages: 5, repos: 2 });
     ctx.diagnostic("developer view: snippets only from assigned repositories, a count for the rest");
-    // </viewer>
 
-    // <blast>
     const files = [{ path: "src/cart.ts", additions: 3, deletions: 1 }];
     const base = blastRadius(files);
     const wide = blastRadius(files, 0, 0, { callers: 4, repos: 2 });
@@ -158,7 +143,6 @@ test("related repositories", async (ctx) => {
     assert.equal(wide.relatedCallers, 4);
     assert.equal(base.relatedCallers, undefined);
     ctx.diagnostic("blast radius counts related-repository usages");
-    // </blast>
   } finally {
     globalThis.fetch = realFetch;
   }

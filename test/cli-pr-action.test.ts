@@ -1,11 +1,4 @@
-// `codeotter pr` in CI (COD-1239). The GitHub Action in action.yml runs `codeotter pr <n> --post-comment` on every push to a
-// pull request, so the scores comment must be updated in place, `--fail-on-gate` / `--min-score` must apply to `pr` (checked
-// after the comment is posted), and the comment ends with the COD-1198 attribution line.
-// U1-U8: upsertScoresComment against a fake gh that records argv and stdin. L1: prLocation. G1: gateFailures. A1: prCommentBody
-// and CODEOTTER_HIDE_ATTRIBUTION=1. P1-P3 (not on Windows): the real CLI with a fake `gh` first on PATH and a local
-// OpenAI-compatible server, in a throwaway home and repository; the provider key is passed only in OPENAI_API_KEY.
-// T1: askModel gives a model server on this machine (Ollama on the self-test runner) 900 s per call and a remote API 180 s.
-// Nothing here leaves the machine.
+// The CLI pr command in CI.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +13,6 @@ import { reviewAnswer, strictOpenAI, type ChatBody } from "./helpers/openai-stri
 
 type Call = { args: string[]; input?: string };
 
-// A gh that answers the three kinds of call upsertScoresComment makes (who am I, list comments, save) and records each one.
 function fakeGh(replies: { viewer: string | Error; list?: string; saved?: string }) {
   const calls: Call[] = [];
   const gh: GhRunner = (args, input) => {
@@ -35,7 +27,6 @@ function fakeGh(replies: { viewer: string | Error; list?: string; saved?: string
   };
   return { gh, calls };
 }
-// One line of `gh api --paginate ... --jq '.[] | {id, login: .user.login, body} | @json'`.
 const listed = (...comments: [number, string, string][]) => comments.map(([id, login, body]) => `${JSON.stringify({ id, login, body })}\n`).join("");
 const saves = (calls: Call[]) => calls.filter((c) => c.args.includes("PATCH") || c.args.includes("POST"));
 
@@ -63,8 +54,6 @@ const DIFF = [
   "",
 ].join("\n");
 
-// The fake `gh` for P1-P3: a pull request #7 in acme/widgets with an issue-comment store in a JSON file. Every call is logged
-// with its argv and, for `--input -`, its stdin. New comments are written by github-actions[bot], as with GITHUB_TOKEN.
 const FAKE_GH = `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const at = args.indexOf("--input");
@@ -104,7 +93,7 @@ if (args[0] === "pr" && args[1] === "view" && args[2] === "7") {
 test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after posting, attribution, key only in env", async (ctx) => {
   const temp = mkdtempSync(join(tmpdir(), "codeotter-pr-action-"));
   try {
-    const home = join(temp, "home"); // empty: no .env, no config.json, so no System One and no gates
+    const home = join(temp, "home");
     mkdirSync(home);
     Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
     delete process.env.CODEOTTER_HIDE_ATTRIBUTION;
@@ -114,20 +103,17 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
     const body = `${SCORES_MARKER}\nScores`;
     const created = JSON.stringify({ id: 99, html_url: `${pr.url}#issuecomment-99` });
 
-    // U1: no comment yet: one POST to the PR's issue comments, the body as JSON on stdin.
     let fake = fakeGh({ viewer: "github-actions[bot]", list: "", saved: created });
     assert.deepEqual(upsertScoresComment(pr, body, fake.gh), { action: "created", id: 99, url: `${pr.url}#issuecomment-99` });
     assert.deepEqual(fake.calls.map((c) => c.args.slice(0, 3)), [["api", "graphql", "-f"], ["api", "--paginate", "repos/acme/widgets/issues/7/comments?per_page=100"], ["api", "--method", "POST"]]);
     assert.deepEqual(saves(fake.calls)[0], { args: ["api", "--method", "POST", "repos/acme/widgets/issues/7/comments", "--input", "-"], input: JSON.stringify({ body }) });
     ctx.diagnostic("U1: no scores comment yet: one POST to repos/acme/widgets/issues/7/comments with the body on stdin");
 
-    // U2: the comment this login posted before is PATCHed and keeps its id.
     fake = fakeGh({ viewer: "github-actions[bot]", list: listed([5, "octocat", "LGTM"], [11, "github-actions[bot]", `${SCORES_MARKER}\nOld scores`]), saved: JSON.stringify({ id: 11, html_url: `${pr.url}#issuecomment-11` }) });
     assert.deepEqual(upsertScoresComment(pr, body, fake.gh), { action: "updated", id: 11, url: `${pr.url}#issuecomment-11` });
     assert.deepEqual(saves(fake.calls), [{ args: ["api", "--method", "PATCH", "repos/acme/widgets/issues/comments/11", "--input", "-"], input: JSON.stringify({ body }) }]);
     ctx.diagnostic("U2: the scores comment this login posted before is PATCHed in place (same id 11)");
 
-    // U3: a marker in another account's comment (the CodeOtter server's app, a person) or not at the start is never edited.
     fake = fakeGh({
       viewer: "github-actions[bot]",
       list: listed(
@@ -142,12 +128,10 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
     assert.deepEqual(saves(fake.calls).map((c) => c.args.slice(2, 4)), [["POST", "repos/acme/widgets/issues/7/comments"]]);
     ctx.diagnostic("U3: marker comments by codeotter-rly[bot], a person or a look-alike login, and a mid-text marker, are left alone: a new comment is created");
 
-    // U4: GraphQL may name the token's account without "[bot]" while REST adds it.
     fake = fakeGh({ viewer: "github-actions", list: listed([8, "github-actions[bot]", `\n${SCORES_MARKER}\nOld`]), saved: JSON.stringify({ id: 8 }) });
     assert.deepEqual(upsertScoresComment(pr, body, fake.gh), { action: "updated", id: 8, url: pr.url });
     ctx.diagnostic('U4: viewer "github-actions" matches the REST login "github-actions[bot]"; leading whitespace before the marker is allowed; no html_url falls back to the PR URL');
 
-    // U5: when the token's login cannot be read, nothing is listed or edited: one new comment, and one line on stderr.
     const errors: string[] = [];
     const consoleError = console.error;
     console.error = (...parts: unknown[]) => { errors.push(parts.map(String).join(" ")); };
@@ -170,13 +154,11 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
     assert.equal(fake.calls.some((c) => c.args.includes("--paginate")), false);
     ctx.diagnostic("U5: an unreadable or empty login lists nothing and edits nothing: one POST and one stderr line");
 
-    // U6: with several of its own marker comments (from an older CLI), the first one listed is the one updated.
     fake = fakeGh({ viewer: "github-actions[bot]", list: listed([21, "github-actions[bot]", `${SCORES_MARKER}\nA`], [22, "github-actions[bot]", `${SCORES_MARKER}\nB`]), saved: JSON.stringify({ id: 21 }) });
     upsertScoresComment(pr, body, fake.gh);
     assert.deepEqual(saves(fake.calls).map((c) => c.args[3]), ["repos/acme/widgets/issues/comments/21"]);
     ctx.diagnostic("U6: with two of its own marker comments, the first listed (oldest) is updated");
 
-    // U7: GitHub Enterprise Server: every call names the host; a URL that is not a PR URL leaves the repository to gh.
     fake = fakeGh({ viewer: "ci-bot", list: "", saved: created });
     upsertScoresComment({ number: 7, url: "https://ghe.example.com/acme/widgets/pull/7" }, body, fake.gh);
     assert.equal(fake.calls.length, 3);
@@ -187,7 +169,6 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
     assert.deepEqual(saves(fake.calls)[0].args.slice(0, 4), ["api", "--method", "POST", "repos/{owner}/{repo}/issues/7/comments"]);
     ctx.diagnostic("U7: a GHES PR URL adds --hostname ghe.example.com to every call; a malformed URL falls back to gh's {owner}/{repo}");
 
-    // U8: the body never reaches argv, even when it holds shell or gh syntax.
     const tricky = `${SCORES_MARKER}\n$(whoami) \`id\` --method DELETE -f body=x`;
     fake = fakeGh({ viewer: "github-actions[bot]", list: "", saved: created });
     upsertScoresComment(pr, tricky, fake.gh);
@@ -195,7 +176,6 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
     assert.equal(saves(fake.calls)[0].input, JSON.stringify({ body: tricky }));
     ctx.diagnostic("U8: the comment body goes to gh only on stdin, never in argv");
 
-    // L1: the host and owner/repo that may reach gh argv.
     const where: [string, ReturnType<typeof prLocation>][] = [
       ["https://github.com/acme/widgets/pull/7", { host: "github.com", repo: "acme/widgets" }],
       ["https://GitHub.com/acme/my.repo-2/pull/7/", { host: "github.com", repo: "acme/my.repo-2" }],
@@ -212,13 +192,11 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
     for (const [url, expected] of where) assert.deepEqual(prLocation(url), expected, url);
     ctx.diagnostic(`L1: prLocation accepts only https://<host>/<owner>/<repo>/pull/<n> (${where.length} cases)`);
 
-    // G1: the check `pr --fail-on-gate` shares with `ci`: Quality below the minimum, or a failed gate (System One only).
     assert.deepEqual(gateFailures(review(), 81), ["Quality score (80) is below minimum threshold (81)"]);
     assert.deepEqual(gateFailures(review(), 80), []);
     assert.deepEqual(gateFailures(review({ gates: [{ id: "tests", label: "Tests", pass: false, explanation: "No tests" }, { id: "title", label: "Title", pass: true, explanation: "" }] }), 0), ["Gate failed: Tests (No tests)"]);
     ctx.diagnostic("G1: Quality 80 fails --min-score 81 and passes 80; a failed gate is reported, a passed one is not");
 
-    // A1: the posted body is the scorecard plus the attribution line; CODEOTTER_HIDE_ATTRIBUTION=1 leaves the line out.
     const posted = await prCommentBody(review(), pr.url);
     const card = formatMarkdownComment(review(), pr.url);
     assert.ok(posted.startsWith(card) && posted.startsWith(SCORES_MARKER));
@@ -237,7 +215,6 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
       return;
     }
 
-    // P1-P3: the real CLI. The model server checks the bearer token, so the key must arrive from OPENAI_API_KEY.
     const secret = `sk-test-${process.pid}-${Date.now()}-never-print-me`;
     const repo = join(temp, "repo");
     const bin = join(temp, "bin");
@@ -332,8 +309,6 @@ test("CLI pr: the scores comment is updated in place, --fail-on-gate runs after 
   }
 });
 
-// T1: Ollama on a CI runner runs on the CPU, so a model server on this machine gets the 900 s the bundled local models get; a remote
-// endpoint keeps 180 s. The signal is already aborted, so fetch rejects at once and nothing is sent.
 test("askModel: a model server on this machine gets 900 s, a remote endpoint 180 s", async () => {
   const { askModel } = await import("../core/models.ts");
   const seen: number[] = [];

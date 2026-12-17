@@ -1,7 +1,4 @@
-// A missing API key says what to set. `codeotter review --provider anthropic` without a key used to answer "No model configured: open
-// Settings / Model provider, or pass --provider and --model", advice that repeats the flags the user had just passed; the stdio MCP
-// tools gave the same line. This runs the real CLI and MCP server against a throwaway home and repository, with an environment that
-// carries no provider key. Nothing here calls a provider.
+// CLI errors for a missing API key.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,7 +14,7 @@ test("CLI and MCP: a missing API key names the variable or the .env file", async
   const temp = mkdtempSync(join(tmpdir(), "codeotter-missing-key-"));
   const restore: [string, string | undefined][] = [];
   try {
-    const home = join(temp, "home"); // empty: no .env, no config.json
+    const home = join(temp, "home");
     const repo = join(temp, "repo");
     mkdirSync(home);
     mkdirSync(repo);
@@ -31,14 +28,11 @@ test("CLI and MCP: a missing API key names the variable or the .env file", async
     git("add", ".");
     git("commit", "-m", "initial");
     writeFileSync(join(repo, "app.js"), "const value = 2;\n");
-    // Only what the child needs: no provider key, LLM_*, TYPESAFE_API_KEY or CODEOTTER_URL can come in from the machine running the test.
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: temp, USERPROFILE: temp,
       CODEOTTER_HOME: home, CODEOTTER_CONNECTION_FILE: join(temp, "connection.json"), CODEOTTER_UPDATE_CHECK: "0", PB_URL: "",
     };
 
-    // T1, T2: flags are given, so the model is known and the key is what is missing. Each message names the variable the CLI reads,
-    // or --key when the provider has none, and no longer sends the user back to the flags they passed.
     const withFlags: [string, string[], string][] = [
       ["T1 anthropic with --model", ["--provider", "anthropic", "--model", "claude-sonnet-5-5"], "No API key for anthropic: set ANTHROPIC_API_KEY or pass --key"],
       ["T1 anthropic", ["--provider", "anthropic"], "No API key for anthropic: set ANTHROPIC_API_KEY or pass --key"],
@@ -53,7 +47,6 @@ test("CLI and MCP: a missing API key names the variable or the .env file", async
     }
     ctx.diagnostic(`T1, T2: ${withFlags.length} runs of \`codeotter review\` with flags and no key exit 1 and name the variable or --key.`);
 
-    // T3: the stdio MCP server has no flags, so the model can only come from LLM_* in $CODEOTTER_HOME/.env. The tool reports it as a tool error.
     const diff = ["diff --git a/app.js b/app.js", "--- a/app.js", "+++ b/app.js", "@@ -1 +1 @@", "-const value = 1;", "+const value = 2;", ""].join("\n");
     const mcpReview = (codeotterHome: string): string => {
       const input = [
@@ -72,15 +65,12 @@ test("CLI and MCP: a missing API key names the variable or the .env file", async
     assert.doesNotMatch(noFlags, /open Settings/, "T3: there is no Settings page in the CLI to open");
     ctx.diagnostic("T3: codeotter_review_diff with no key answers isError and names $CODEOTTER_HOME/.env, LLM_BASE_URL, LLM_MODEL and LLM_API_KEY.");
 
-    // T5: a saved model (the web app's Settings / Model provider) keeps the text that points at Settings.
     const configured = join(temp, "configured");
     mkdirSync(configured);
     writeFileSync(join(configured, "config.json"), JSON.stringify({ llm: { provider: "anthropic", model: "claude-sonnet-5-5" } }));
     assert.equal(mcpReview(configured), "No model configured: open Settings / Model provider, or pass --provider and --model", "T5: saved settings keep the Settings text");
     ctx.diagnostic("T5: with a saved model and no key the message is unchanged.");
 
-    // T4: each provider's keyEnv is the variable resolveModelConfig reads its key from; ollama and a custom endpoint have none.
-    // tui/codeotter.ts loads $CODEOTTER_HOME/.env when it is imported: point it at the empty folder first.
     for (const name of ["CODEOTTER_HOME", "CODEOTTER_UPDATE_CHECK", "PB_URL"]) restore.push([name, process.env[name]]);
     Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
     const { resolveModelConfig } = await import("../tui/codeotter.ts");

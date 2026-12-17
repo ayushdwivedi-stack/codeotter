@@ -1,11 +1,9 @@
-// Git server adapters (core/forges.ts) for Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: what each sends,
-// where, with which credentials, and what it makes of the answers. fetch is stubbed; nothing leaves the machine.
+// Bitbucket and Azure DevOps adapters.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeForge, diffLines, fileDiff, diffStats, secretMatches } from "../core/forges.ts";
 import type { ForgeComment, ForgeConfig } from "../core/forges.ts";
 
-// The JSON bodies the adapters send: only the fields these checks read are named.
 type Body = {
   state?: string;
   inline?: { to?: number };
@@ -28,22 +26,17 @@ test("git server adapters", async (ctx) => {
   const realFetch = globalThis.fetch;
   let routes: Route[] = [];
   let sent: Sent[] = [];
-  // routes: [method, url-prefix-or-regex, reply(url, body) -> Response | object]
   globalThis.fetch = async (url: string | URL | Request, init: RequestInit = {}) => {
     const method = init.method || "GET";
-    // The adapters send JSON text bodies and plain-object headers.
     const body: Body | undefined = init.body ? JSON.parse(init.body as string) : undefined;
     sent.push({ method, url: String(url), auth: (init.headers as Record<string, string> | undefined)?.authorization, redirect: init.redirect, body });
     const hit = routes.find(([m, u]) => m === method && (u instanceof RegExp ? u.test(String(url)) : String(url).startsWith(u)));
     if (!hit) return new Response("not found", { status: 404 });
-    // Only routes for requests with a body read it.
     const out = await hit[2](String(url), body as Body);
     return out instanceof Response ? out : Response.json(out);
   };
   const reset = (r: Route[]) => { routes = r; sent = []; };
   try {
-    // ---------------------------------------------------------------------------------------------------------------
-    // diff helpers
     {
       const ops = diffLines(["a", "b", "c"], ["a", "x", "c", "d"]);
       assert.deepEqual(ops, [["=", "a"], ["-", "b"], ["+", "x"], ["=", "c"], ["+", "d"]]);
@@ -63,8 +56,6 @@ test("git server adapters", async (ctx) => {
       ctx.diagnostic("line diff, unified sections, stats and the shared-secret compare");
     }
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Bitbucket Cloud
     {
       const f: ForgeConfig = { kind: "bitbucket", label: "Bitbucket", fixed: true, url: "https://bitbucket.org", token: "tok", user: "me@example.com" };
       const bb = makeForge("bitbucket", f);
@@ -90,7 +81,6 @@ test("git server adapters", async (ctx) => {
       assert.equal(pr.commits[1].messageBody, "body");
       assert.ok(sent.every((s) => s.auth === `Basic ${Buffer.from("me@example.com:tok").toString("base64")}` && s.url.startsWith("https://api.bitbucket.org/") && s.redirect === "manual"));
       assert.equal(await bb.diff("bitbucket~team/app", 5), "diff --git a/src/a.js b/src/a.js\n", "the diff redirect is followed on the API origin");
-      // a PR's diffstat is documented as a redirect to the repository diffstat
       reset([
         ["GET", `${API}/pullrequests/6/diffstat`, () => new Response(null, { status: 302, headers: { location: `${API}/diffstat/dev/app:abc%0Dccc?from_pullrequest_id=6` } })],
         ["GET", `${API}/diffstat/dev/app:`, () => ({ values: [{ new: { path: "x.js" }, lines_added: 1, lines_removed: 0 }] })],
@@ -123,7 +113,6 @@ test("git server adapters", async (ctx) => {
       assert.deepEqual(sent.at(-1)?.body, { content: { raw: "new" } });
       await bb.status("bitbucket~team/app", "b".repeat(40), { state: "failure", context: "codeotter/triage", description: "risk 80", target_url: "https://otter/x" });
       assert.deepEqual(sent.at(-1)?.body, { key: "codeotter-triage", name: "codeotter/triage", state: "FAILED", description: "risk 80", url: "https://otter/x" });
-      // Commenters carry only the fields trusted() reads.
       assert.equal(await bb.trusted("bitbucket~team/app", { user: { id: "acc-1" } } as ForgeComment), true);
       assert.equal(await bb.trusted("bitbucket~team/app", { user: { id: "acc-2" } } as ForgeComment), false);
       assert.equal(await bb.trusted("bitbucket~team/app", { user: { id: "acc-3" } } as ForgeComment), false, "no admin token, nobody trusted");
@@ -146,8 +135,6 @@ test("git server adapters", async (ctx) => {
       ctx.diagnostic("Bitbucket Cloud: repository webhook added once with its secret, removed by uuid");
     }
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Bitbucket Data Center
     {
       const f: ForgeConfig = { kind: "bitbucketdc", label: "Bitbucket Data Center", url: "https://bb.corp", token: "dc" };
       const dc = makeForge("bitbucketdc", f);
@@ -216,8 +203,6 @@ test("git server adapters", async (ctx) => {
       ctx.diagnostic("Bitbucket Data Center: webhook added once, removed by id; comment events routed");
     }
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Azure DevOps
     {
       const f: ForgeConfig = { kind: "azure", label: "Azure DevOps", fixed: true, url: "https://dev.azure.com", token: "pat", orgs: ["contoso"] };
       const az = makeForge("azure", f);
@@ -301,10 +286,8 @@ test("git server adapters", async (ctx) => {
 
       reset([["GET", "https://dev.azure.com/contoso/_apis/git/repositories?", () => ({ value: [{ name: "api", project: { name: "Web Shop" } }, { name: "old", isDisabled: true, project: { name: "Web Shop" } }, { name: "bad/name", project: { name: "Web Shop" } }] })]]);
       assert.deepEqual(await az.listRepos(), ["azure~contoso/Web Shop/api"]);
-      // an expired PAT gets 203 and a sign-in page, not a 401
       reset([["GET", "https://dev.azure.com/contoso/_apis/projects?", () => new Response("<html>sign in</html>", { status: 203, headers: { "content-type": "text/html" } })]]);
       await assert.rejects(az.test(), (e: { status?: number; message: string }) => e.status === 401 && /failed \(401\)/.test(e.message));
-      // payloads without webUrl: remoteUrl, including the older visualstudio.com host
       const pr0 = { pullRequestId: 8, status: "active", lastMergeSourceCommit: { commitId: "a".repeat(40) } };
       assert.equal(az.route!("git.pullrequest.created", { resource: { ...pr0, repository: { remoteUrl: "https://contoso@dev.azure.com/contoso/Web%20Shop/_git/api" } } })?.repo, "azure~contoso/Web Shop/api");
       assert.equal(az.route!("git.pullrequest.created", { resource: { ...pr0, repository: { remoteUrl: "https://contoso.visualstudio.com/DefaultCollection/Web%20Shop/_git/api" } } })?.repo, "azure~contoso/Web Shop/api");

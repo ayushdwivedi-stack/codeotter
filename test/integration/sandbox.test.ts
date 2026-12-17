@@ -1,26 +1,4 @@
-// Sandbox runs against a live Docker daemon, on every provider's head-fetch layout. Opt-in (CODEOTTER_LIVE_DOCKER=1, or
-// `pnpm test:sandbox`) and a reachable daemon, else skipped. Only throwaway containers, repositories and temp
-// directories are written.
-//
-// - A disposable Gitea (or Forgejo, CODEOTTER_SANDBOX_GITEA_IMAGE) over HTTPS with its own throwaway CA: a private
-//   repository whose test passes on main, a
-//   same-repository pull request whose test fails, and a pull request from a fork whose test passes. The real flow:
-//   the adapter's PR normalization, prFetchSource(), runSandbox() with the real `git` and `docker` (fetch on the host
-//   with a read-only token in git's environment, the SHA checked, setup then test in hardened containers).
-// - The providers whose servers do not run locally (GitHub, GitLab, Bitbucket Cloud and Data Center, Azure DevOps, and
-//   Forgejo's copy of the Gitea adapter) through local HTTPS git servers (`git http-backend`) that reproduce each one's
-//   URL path and ref layout (refs/pull/<n>/head, refs/merge-requests/<n>/head, refs/pull-requests/<n>/from, source
-//   branches of a fork) and refuse any request without that provider's exact Authorization header. Self-hosted providers
-//   are configured at the local origin; github.com, bitbucket.org and dev.azure.com URLs keep their path and get the
-//   local origin. All of these run at once: each result must be its own.
-// - The container's own view: no network in the test step (only lo), root filesystem read-only, no capabilities,
-//   no_new_privs, a non-root user, no Docker socket, no token in its environment or in .git. A time-out and a cancel
-//   each leave no container and no temp tree behind.
-// - CodeOtter in its own container (CODEOTTER_SANDBOX_IMAGE names a built image, else this part is skipped): the image
-//   with exactly the socket, volume and environment that docker-compose.yml + bin/deploy/sandbox.yml give it. Without
-//   the override the settings page says what is missing; with it, sandbox runs are enabled through the settings API and
-//   two reviews of the live pull requests end in failed and passed, with the same container guarantees. A time-out, a
-//   cancel and a `docker stop` mid-run leave no test container and an empty volume.
+// Sandbox runs against a live Docker daemon.
 import assert from "node:assert/strict";
 import https from "node:https";
 import { execFileSync, spawn } from "node:child_process";
@@ -36,7 +14,6 @@ import type { AddressInfo } from "node:net";
 const GITEA_IMAGE = process.env.CODEOTTER_SANDBOX_GITEA_IMAGE || "gitea/gitea:1.24.6";
 const RUN_IMAGE = "alpine:3.20";
 const APP_IMAGE = process.env.CODEOTTER_SANDBOX_IMAGE || "";
-// the Gitea adapter (core/forges.ts) serves both; set CODEOTTER_SANDBOX_GITEA_IMAGE=codeberg.org/forgejo/forgejo:15 for Forgejo
 const SERVER = /forgejo/.test(GITEA_IMAGE) ? "Forgejo" : "Gitea";
 
 function dockerUp(): string {
@@ -66,14 +43,12 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
   let S0: Sandbox | null = null;
 
   try {
-    // ---------------------------------------------------------------------------------------------------------------
-    // Images, a CA for the test, git as the test's own tool (no system or user config).
     docker(["pull", "-q", RUN_IMAGE]);
     docker(["pull", "-q", GITEA_IMAGE], 600000);
     const tls = join(work, "tls");
     mkdirSync(tls);
     docker(["run", "--rm", ...(uid !== undefined && gid !== undefined ? ["--user", `${uid}:${gid}`] : []), "-v", `${tls}:/tls`, "-w", "/tls", "--entrypoint", "gitea", GITEA_IMAGE, "cert", "--host", "127.0.0.1,localhost", "--ca"]);
-    chmodSync(join(tls, "key.pem"), 0o644); // the Gitea container's own user reads it; a throwaway key
+    chmodSync(join(tls, "key.pem"), 0o644);
     const ca = readFileSync(join(tls, "cert.pem"));
     const key = readFileSync(join(tls, "key.pem"));
     const emptyConfig = join(work, "gitconfig");
@@ -83,7 +58,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     const git = (args: string[], cwd = work) => execFileSync("git", ["-c", "core.autocrlf=false", "-c", "init.defaultBranch=main", ...args], { cwd, env: gitEnv, encoding: "utf8", stdio: "pipe", windowsHide: true }).trim();
     log(`images ready, test CA made (${RUN_IMAGE}, ${GITEA_IMAGE})`);
 
-    // The project: a shell test runner printing TAP. main passes; `fail` breaks add(); `fork-pass` only edits the README.
     const src = join(work, "src");
     mkdirSync(src);
     const put = (f: string, s: string) => writeFileSync(join(src, f), s);
@@ -103,8 +77,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     git(["commit", "-q", "-am", "readme"], src);
     const sha = { main: git(["rev-parse", "main"], src), fail: git(["rev-parse", "fail"], src), forkPass: git(["rev-parse", "fork-pass"], src) };
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Local HTTPS git servers, one origin per provider, each answering only its provider's exact Authorization header.
     const gitServer = async (root: string, expected: string): Promise<{ origin: string; seen: Seen }> => {
       const seen: Seen = { ok: 0, refused: 0, paths: [] };
       const srv = https.createServer({ cert: ca, key }, (req, res) => {
@@ -148,7 +120,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
       servers.push(srv);
       return { origin: `https://localhost:${(srv.address() as AddressInfo).port}`, seen };
     };
-    // A bare repository at `path` under the provider's root, with refs pointing at the project's commits.
     const bare = (root: string, path: string, refs: Record<string, string>) => {
       const dir = join(root, ...path.split("/"));
       mkdirSync(dir, { recursive: true });
@@ -177,13 +148,10 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     const local = Object.fromEntries(await Promise.all(Object.entries(expected).map(async ([id, h]) => [id, await gitServer(roots[id as keyof typeof expected], h)]))) as Record<keyof typeof expected, { origin: string; seen: Seen }>;
     log("local HTTPS git servers up with each provider's ref layout");
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Disposable Gitea over HTTPS: private repository, a failing same-repository PR, a passing PR from a fork.
     const freePort = () => new Promise<number>((res) => { const s = https.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as AddressInfo).port; s.close(() => res(p)); }); });
     const gport = await freePort(), appPort = await freePort();
-    const gitea = `https://localhost:${gport}`; // a DNS name: schannel (git on Windows) will not match an IP address
-    // the key goes in with docker cp (a bind mount keeps the host's owner and mode, which Gitea's user may not read)
-    docker(["create", "--rm", "--name", container, "-p", `127.0.0.1:${gport}:${gport}`, "-p", `127.0.0.1:${appPort}:4747`, // 4747: the CodeOtter container joins this network
+    const gitea = `https://localhost:${gport}`;
+    docker(["create", "--rm", "--name", container, "-p", `127.0.0.1:${gport}:${gport}`, "-p", `127.0.0.1:${appPort}:4747`,
       "-e", `GITEA__server__HTTP_PORT=${gport}`,
       "-e", "GITEA__security__INSTALL_LOCK=true", "-e", "GITEA__database__DB_TYPE=sqlite3", "-e", "GITEA__service__DISABLE_REGISTRATION=true",
       "-e", "GITEA__server__PROTOCOL=https", "-e", "GITEA__server__CERT_FILE=/tls/cert.pem", "-e", "GITEA__server__KEY_FILE=/tls/key.pem",
@@ -214,7 +182,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
       assert(r.status >= 200 && r.status < 300, `${method} ${path}: ${r.status} ${JSON.stringify(r.json).slice(0, 300)}`);
       return r.json;
     };
-    // the token the sandbox fetches with can only read repositories
     const readToken = String((await ok("POST", "users/reviewer/tokens", { name: "sandbox-read", scopes: ["read:repository"] })).sha1);
     await ok("POST", "user/repos", { name: "app", private: true, default_branch: "main" });
     const pushAs = ["-c", `http.sslCAInfo=${join(tls, "cert.pem")}`, "-c", `http.extraHeader=Authorization: ${admin}`];
@@ -222,7 +189,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     await ok("POST", "orgs", { username: "forkers" });
     await ok("POST", "repos/reviewer/app/forks", { organization: "forkers" });
     git([...pushAs, "push", "-q", `${gitea}/forkers/app.git`, "fork-pass"], src);
-    // Forgejo indexes pushed branches in the background: a pull request can 404 for a moment after the push
     const openPr = async (body: Json): Promise<Json> => {
       for (let i = 0; ; i++) {
         const r = await call("POST", "repos/reviewer/app/pulls", admin, body);
@@ -234,8 +200,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     const pr2 = await openPr({ title: "Readme from a fork", head: "forkers:fork-pass", base: "main" });
     log(`${SERVER} ${GITEA_IMAGE} over HTTPS: private repo, PR #${pr1.number} (same repository), PR #${pr2.number} (from forkers/app)`);
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // CodeOtter, configured at these origins. config.ts reads the environment once, at import.
     Object.assign(process.env, {
       CODEOTTER_HOME: join(work, "home"), PR_SCORER_DATA: join(work, "home", "data"), REPO: "acme/app",
       GH_TOKEN: tok.github, GITEA_URL: gitea, GITEA_TOKEN: readToken, FORGEJO_URL: local.forgejo.origin, FORGEJO_TOKEN: tok.forgejo,
@@ -269,8 +233,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     const exists = (name: string) => docker(["ps", "-a", "-q", "--filter", `name=^${name}$`]).trim() !== "";
     const containersOf = (from: number) => calls.slice(from).filter((c) => c.cmd === "docker" && c.args[0] === "run");
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Gitea, live: the adapter's normalization of the server's PR JSON, prFetchSource(), runSandbox().
     const giteaPr = async (n: number) => forgeOf("gitea~reviewer/app").normalize((await ok("GET", `repos/reviewer/app/pulls/${n}`)), "gitea~reviewer/app");
     const p1 = await giteaPr(Number(pr1.number)), p2 = await giteaPr(Number(pr2.number));
     assert.equal(p1.headRefOid, sha.fail);
@@ -281,8 +243,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert.equal(r1.exitCode, 1);
     assert.deepEqual(r1.failedTests, ["adds"]);
     assert.match(r1.output, /not ok 1 - adds/);
-    // inside the container: no network for the test step, read-only root, no capabilities, no_new_privs, non-root,
-    // no Docker socket, no token anywhere it can see
     const isolated = (out: string): number => {
       assert.match(out, /setup-net=.*eth0/, "setup had the network the admin turned on");
       assert.match(out, /\nnet=lo \n/, "test step: loopback only");
@@ -312,22 +272,18 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert.equal(r2.status, "passed", r2.error);
     assert.equal(r2.exitCode, 0);
     log(`${SERVER} PR #${p2.number} (from a fork, fetched as refs/pull/${p2.number}/head on the base): passed`);
-    // a wrong token is refused by the server: nothing runs
     const bad = await S.runSandbox({ settings, sha: p1.headRefOid, source: async () => ({ ...(await prFetchSource(p1)), header: "token wrong" }), files: [] });
     assert.equal(bad.status, "error");
     assert.match(bad.error || "", /git fetch/);
     assert.equal(bad.steps.length, 0);
     log(`${SERVER} with a wrong token: "${bad.error}", no container`);
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Every provider's layout at once: same-repository PRs fail, fork PRs pass, each result its own.
     const azureRepo = "azure~org/My Project/app";
     const bb = forgeOf("bitbucket~acme/app"), az = forgeOf(azureRepo);
     const bbSame = bb.normalize({ id: 7, source: { branch: { name: "fix/#7-add" }, repository: { links: { html: { href: "https://bitbucket.org/acme/app" } } } } }, "bitbucket~acme/app");
     const bbFork = bb.normalize({ id: 8, source: { branch: { name: "fork-pass" }, repository: { links: { html: { href: "https://bitbucket.org/forker/app-fork" } } } } }, "bitbucket~acme/app");
     const azSame = az.normalize({ pullRequestId: 7, sourceRefName: "refs/heads/fail" }, azureRepo);
     const azFork = az.normalize({ pullRequestId: 8, sourceRefName: "refs/heads/fork-pass", forkSource: { repository: { webUrl: "https://dev.azure.com/org/Forks/_git/app-fork" } } }, azureRepo);
-    // fixed public origins keep their path and take the local server's origin
     const swap = (id: keyof typeof local) => async (pr: { url: string; number: number; headRepo?: string; headRefName?: string }) => {
       const s = await prFetchSource(pr);
       return { ...s, url: s.url.replace(/^https:\/\/(?:github\.com|bitbucket\.org|dev\.azure\.com)(?=\/)/, local[id].origin) };
@@ -371,7 +327,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     for (const c of sbxRuns) assert(!existsSync(mountOf(c.args)), "temp tree removed");
     log(`${cases.length} concurrent runs across GitHub, GitLab, Bitbucket DC, Forgejo, Bitbucket Cloud, Azure DevOps layouts: ${results.map(({ c, r }) => `${c.id}#${c.pr.number}=${r.status}`).join(" ")}`);
 
-    // No token on any docker argv or in docker's environment; git had it in its environment only.
     for (const c of calls) {
       assert.deepEqual(c.args.flatMap(leaks), [], `${c.cmd} argv`);
       if (c.cmd === "docker") assert.deepEqual(Object.values(c.env).flatMap((v) => (v ? leaks(v) : [])), [], "docker environment");
@@ -379,8 +334,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert(calls.some((c) => c.cmd === "git" && c.args.includes("fetch") && /^Authorization: /.test(String(c.env.GIT_CONFIG_VALUE_0))));
     log(`${calls.filter((c) => c.cmd === "docker" && c.args[0] === "run").length} docker runs, ${calls.filter((c) => c.cmd === "git").length} git calls: no token on argv or in docker's environment`);
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // Time-out and cancel: the container and the temp tree are gone afterwards.
     const slow = { ...quick, test: "sleep 300", timeoutSec: 8 };
     let mark = calls.length;
     const timed = await S.runSandbox({ settings: slow, sha: p1.headRefOid, source: () => prFetchSource(p1), files: [] });
@@ -412,14 +365,11 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert(!existsSync(mountOf(cRun.args)), "cancelled temp tree removed");
     log(`cancel while running: container ${cName} and its temp tree removed`);
 
-    // Nothing this test started is left behind.
     const ours = new Set(calls.filter((c) => c.cmd === "docker" && c.args[0] === "run").map((c) => c.args[c.args.indexOf("--name") + 1]));
     const left = docker(["ps", "-a", "--filter", "label=codeotter.sandbox=1", "--format", "{{.Names}}"]).split("\n").filter((n) => ours.has(n.trim()));
     assert.deepEqual(left, []);
     log(`${ours.size} sandbox containers started, none left`);
 
-    // ---------------------------------------------------------------------------------------------------------------
-    // CodeOtter itself in a container, started with what the Compose files give it.
     if (!APP_IMAGE) { log("CODEOTTER_SANDBOX_IMAGE not set: containerized CodeOtter not tested"); return; }
     const root = join(import.meta.dirname, "..", "..");
     const compose = join(work, "compose");
@@ -442,7 +392,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
       ...Object.entries(optIn.environment || {}).flatMap(([k, v]) => ["-e", `${k}=${v === volumeName ? appVolume : v}`]),
       ...extra.flatMap((v) => ["-v", `${v.type === "volume" ? appVolume : v.source}:${v.target}`]),
     ];
-    // in Gitea's network namespace, so the server's own https://localhost:<port> links work in there too
     const startApp = async (args: string[]) => {
       docker(["create", "--name", appName, "--network", `container:${container}`, ...args,
         "-e", `GITEA_URL=${gitea}`, "-e", `GITEA_TOKEN=${appToken}`, "-e", "GIT_SSL_CAINFO=/tls/cert.pem", "-e", "NODE_EXTRA_CA_CERTS=/tls/cert.pem",
@@ -456,7 +405,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
       }
     };
     const app = async <T>(path: string, body?: unknown): Promise<T> => {
-      // one connection each: the docker() calls block this process past the server's keep-alive
       const headers = { "content-type": "application/json", connection: "close" };
       const r = await fetch(`http://127.0.0.1:${appPort}${path}`, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
       const text = await r.text();
@@ -500,7 +448,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert.equal(trees(), "");
     log(`containerized, docker-compose.yml + sandbox.yml: enabled in settings; PR #${c1.sha.slice(0, 7)} failed [${c1.failedTests.join(", ")}], fork PR ${c2.sha.slice(0, 7)} passed; uid ${cUid}, loopback only, rootfs ro, CapEff 0, no socket, no tokens; volume empty`);
 
-    // Time-out and cancel, with the image's own module.
     const inside = `const S = await import("/app/core/sandbox.ts");
       const i = JSON.parse(process.env.RUN_INPUT), ac = new AbortController();
       if (i.abortMs) setTimeout(() => ac.abort(), i.abortMs);
@@ -517,7 +464,6 @@ test("sandbox runs on a live Docker daemon, every provider", { skip: skip || fal
     assert.deepEqual([siblings(), trees()], ["", ""], "cancelled container and tree removed");
     log("containerized: time-out and cancel leave no container and an empty volume");
 
-    // Stopping CodeOtter (an update restarts it) mid-run: the sibling would outlive it.
     await app(repoPage, { sandbox: { ...sandboxSettings, setup: "", test: "sleep 300" } });
     const interrupted = app(`/api/score?force=1&org=gitea~reviewer&pr=${encodeURIComponent(`${gitea}/reviewer/app/pulls/${Number(pr1.number)}`)}`).catch(() => null);
     for (let i = 0; !siblings(); i++) { if (i > 100) throw new Error("the interrupted run never started"); await new Promise((r) => setTimeout(r, 200)); }

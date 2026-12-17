@@ -1,6 +1,4 @@
-// The npm package: pack it, install the tarball the way `npx codeotter` does, and drive the installed copy on this Node.
-// Node refuses to strip types under node_modules, so only an installed copy proves bin/codeotter.mjs does its job.
-// Needs the npm registry (the tarball's own dependencies are installed); run it with `pnpm test:pack`.
+// The packed npm package, installed and run.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,7 +16,6 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
     const run = (command: string, args: string[], options: { cwd: string; env?: NodeJS.ProcessEnv; input?: string }) =>
       spawnSync(command, args, { encoding: 'utf8', timeout: 180000, ...options });
 
-    // 1. Tarball contents: the launcher, core/ and tui/, nothing from web/, test/ or assets/, and under 2 MB unpacked.
     const packDir = join(temp, 'pack');
     mkdirSync(packDir);
     const packed = run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', packDir], { cwd: ROOT });
@@ -35,7 +32,6 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
     }
     assert.ok(paths.some((path) => /^core\/pb_migrations\/.+\.js$/.test(path)), 'the PocketBase migrations are in the tarball');
     assert.ok(pack.unpackedSize < 2 * 1024 * 1024, `unpacked size ${pack.unpackedSize} B is under 2 MB`);
-    // A file added to core/ or tui/ that imports from outside them would only fail at run time, on the command that loads it.
     const dangling: string[] = [];
     for (const path of paths.filter((entry) => entry.endsWith('.ts'))) {
       for (const [, specifier] of readFileSync(join(ROOT, path), 'utf8').matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) {
@@ -45,7 +41,6 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
     assert.deepEqual(dangling, [], 'every relative import resolves to a file in the tarball');
     ctx.diagnostic(`Tarball: ${paths.length} files, ${pack.unpackedSize} B unpacked, launcher + core/ + tui/ only, imports resolve.`);
 
-    // 2. Install it into an empty project, as `npx` does: the code lands under node_modules.
     const app = join(temp, 'app');
     mkdirSync(app);
     writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'codeotter-pack-test', private: true }));
@@ -59,10 +54,6 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
     const env: NodeJS.ProcessEnv = { ...process.env, CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: '0' };
     for (const name of ['CODEOTTER_URL', 'CODEOTTER_ORG', 'CODEOTTER_TOKEN']) delete env[name];
 
-    // The GitHub CLI installed but logged out, first on PATH, with REPO unset: what a first-time visitor has. It logs each start
-    // and prints the hint the real one prints. A local review and `codeotter mcp` need no GitHub, so nothing may start it, and
-    // nothing they print may read like an error. The npm package has no web/dist, so a serveStatic error would show here too.
-    // The stand-in is a shell script: skipped on Windows (CI runs ubuntu only).
     const noise = /gh auth login|GH_TOKEN|serveStatic/;
     const ghLog = join(temp, 'gh-calls.log');
     const fakeGh = process.platform !== 'win32';
@@ -75,20 +66,16 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
       env.PATH = `${fakeBin}${delimiter}${env.PATH ?? ''}`;
     }
 
-    // Control: Node alone cannot run the same file from node_modules. This is why the package ships a launcher.
     const direct = run(process.execPath, [join(app, 'node_modules', manifest.name, 'tui', 'codeotter.ts'), '--version'], { cwd: temp, env });
     assert.notEqual(direct.status, 0, 'running the .ts directly from node_modules fails');
     assert.match(direct.stderr, /ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/);
 
-    // 3. The launcher runs it anyway, quietly.
     const version = run(process.execPath, [bin, '--version'], { cwd: temp, env });
     assert.equal(version.status, 0, `--version failed: ${version.stderr}`);
     assert.equal(version.stdout.trim(), `codeotter v${manifest.version}`);
     assert.doesNotMatch(version.stderr, /ExperimentalWarning/, '--version prints no experimental warning');
     ctx.diagnostic(`Installed under node_modules on Node ${process.version}: --version prints codeotter v${manifest.version}; direct .ts is refused.`);
 
-    // 4. An MCP session over stdio in a git repository with one changed file, with the CODEOTTER_* variables unset
-    // and then set to the literal text Claude Code passes for a variable the user never set.
     const repo = join(temp, 'repo');
     mkdirSync(repo);
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=CodeOtter Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, stdio: 'ignore' });
@@ -124,8 +111,6 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
     }
     ctx.diagnostic('Installed MCP server answers initialize, tools/list and a blast-radius call with variables unset and with unexpanded placeholders.');
 
-    // 5. With CODEOTTER_HOME unset, a review keeps its data in ~/.codeotter and writes nothing into the package folder:
-    // npx replaces that folder on every update and `sudo npm install -g` leaves it read-only.
     const pkg = join(app, 'node_modules', manifest.name);
     const user = join(temp, 'user');
     mkdirSync(user);
@@ -152,9 +137,6 @@ test('npm package: tarball contents, install, and the launcher on this Node', as
     assert.deepEqual(readdirSync(pkg, { recursive: true }).sort(), before, 'nothing is written into the installed package folder');
     ctx.diagnostic(`With CODEOTTER_HOME unset, a review writes to ~/.codeotter only${readOnly ? ', with the package folder read-only' : ''}.`);
 
-    // 6. The command a first-time visitor types: a review of the working tree, against a model server that is not running.
-    // The review fails (nothing listens on port 9) but says so alone: no gh hint, no serveStatic error. Neither the exit code nor
-    // the failure text is asserted. The banner on stdout shows the run got as far as the review, where those lines used to appear.
     const local = run(process.execPath, [bin, 'review', '--provider', 'ollama', '--base-url', 'http://127.0.0.1:9/v1'], { cwd: repo, env });
     assert.match(local.stdout, /Analyzing working tree changes/, `the review started: ${local.stderr}`);
     assert.doesNotMatch(local.stderr, noise, 'local review: stderr has no gh login hint and no serveStatic error');

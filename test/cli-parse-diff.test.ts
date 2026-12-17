@@ -1,5 +1,4 @@
-// CLI diff stats parser (tui/codeotter.ts parseDiff): only file headers before the first @@ hunk header
-// are skipped, so added lines starting with "++ " and removed lines starting with "-- " inside a hunk are counted.
+// The CLI diff stats parser.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,13 +6,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 test("CLI parseDiff: hunk lines starting with -- or ++ are counted", async (ctx) => {
-  // tui/codeotter.ts loads $CODEOTTER_HOME/.env (else the working directory's .env) when it is imported: point it at an empty folder first.
   const home = mkdtempSync(join(tmpdir(), "codeotter-cli-parse-diff-"));
   Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
   ctx.after(() => rmSync(home, { recursive: true, force: true }));
   const { parseDiff } = await import("../tui/codeotter.ts");
 
-  // (1) SQL comment replacement: removed "-- users table" appears as "--- users table" inside the hunk.
   {
     const diff = [
       "diff --git a/schema.sql b/schema.sql",
@@ -31,7 +28,6 @@ test("CLI parseDiff: hunk lines starting with -- or ++ are counted", async (ctx)
   }
   ctx.diagnostic("SQL diff with removed '-- ' comment and changed CREATE TABLE counts 2 additions, 2 deletions");
 
-  // (2) Added line whose content starts with "++ " appears as "+++ " inside the hunk.
   {
     const diff = [
       "diff --git a/counter.c b/counter.c",
@@ -49,7 +45,6 @@ test("CLI parseDiff: hunk lines starting with -- or ++ are counted", async (ctx)
   }
   ctx.diagnostic("added line starting with '++ ' inside a hunk is counted as an addition");
 
-  // (3) New file ("--- /dev/null") and deleted file ("+++ /dev/null").
   {
     const newFileDiff = [
       "diff --git a/added.sql b/added.sql",
@@ -79,7 +74,6 @@ test("CLI parseDiff: hunk lines starting with -- or ++ are counted", async (ctx)
   }
   ctx.diagnostic("new file ('--- /dev/null') and deleted file ('+++ /dev/null') headers are skipped while hunk lines are counted");
 
-  // (4) Two files in one diff: inHunk resets on the next "diff --git" and counts do not leak between files.
   {
     const multiFileDiff = [
       "diff --git a/first.sql b/first.sql",
@@ -109,13 +103,11 @@ test("CLI parseDiff: hunk lines starting with -- or ++ are counted", async (ctx)
 });
 
 test("CLI parseDiff: quoted paths keep their own name and line counts", async (ctx) => {
-  // Same bootstrap as above: an empty $CODEOTTER_HOME keeps the module import away from a real .env.
   const home = mkdtempSync(join(tmpdir(), "codeotter-cli-parse-diff-quoted-"));
   Object.assign(process.env, { CODEOTTER_HOME: home, CODEOTTER_UPDATE_CHECK: "0", PB_URL: "" });
   ctx.after(() => rmSync(home, { recursive: true, force: true }));
   const { parseDiff } = await import("../tui/codeotter.ts");
 
-  // git quotes a non-ASCII path and writes each byte as \ plus three octal digits (#167).
   const quotedDiff = [
     "diff --git a/app.ts b/app.ts",
     "index 1111111..2222222 100644",
@@ -139,7 +131,6 @@ test("CLI parseDiff: quoted paths keep their own name and line counts", async (c
     { path: "café.md", additions: 2, deletions: 0 },
   ]);
 
-  // A quoted path that holds a tab name decodes to one file name.
   const escapes = [
     'diff --git "a/tab\\there.md" "b/tab\\there.md"',
     "--- \"a/tab\\there.md\"",

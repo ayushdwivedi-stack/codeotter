@@ -18,15 +18,12 @@ import { scoreColor, colorScores } from '../tui/tui-theme.ts';
 import { formatDetailText } from '../tui/tui-details.ts';
 import { test } from 'node:test';
 
-// What the layout checks read off blessed widgets at runtime: @types/blessed types positions as strings and omits
-// the internals (lpos, sattr, items).
 type Probe = {
   type: string; content: string; top: number; left: number; width: number; height: number; iheight: number; ileft: number; itop: number;
   lpos: { xi: number; yi: number }; scrollable?: boolean; selected: number; items: Probe[];
   style: { border?: object; scrollbar: { fg?: number } }; scrollbar: { ch: string };
   sattr(style: object | undefined): number; emit(event: string, ...args: unknown[]): boolean; focus(): void;
 };
-// blessed.unicode is not in @types/blessed.
 const unicode = (blessed as unknown as { unicode: { charWidth(text: string): number; strWidth(text: string): number } }).unicode;
 
 test('repository TUI', async (ctx) => {
@@ -59,7 +56,6 @@ assert.equal(repositoryRows(mixed, 'one/repo').length, 2);
 assert.equal(repositoryRows(mixed, 'gitea~one/repo').length, 1);
 
 let calls: unknown[][] = [];
-// A partial core: the board has no repository list and repositoryDiff is never called.
 const client = createRepositoryClient({ pollMs: 1, core: {
   repositoryBoard: async (org: string) => { calls.push(['board', org]); return mixed; },
   repositoryReview: async (...args: unknown[]) => { calls.push(args); return calls.filter(c => c[0] !== 'board').length === 1 ? { ...complete, pending: { scores: true } } : complete; },
@@ -71,7 +67,6 @@ await assert.rejects(client.review('two/repo', { pr: complete.pr }), /outside/);
 const cancelled = new AbortController(); cancelled.abort();
 await assert.rejects(client.review('one/repo', { pr: complete.pr }, { signal: cancelled.signal }));
 
-// Import and use the real backend with isolated file storage and all network/listen calls forbidden.
 const temp = mkdtempSync(join(tmpdir(), 'codeotter-core-'));
 let screen: blessed.Widgets.Screen | null = null;
 let backend: ChildProcess | null = null;
@@ -108,7 +103,6 @@ try {
   const result = await promisify(execFile)(process.execPath, [runner], { encoding: 'utf8', env: { SystemRoot: process.env.SystemRoot, PATH: '', CODEOTTER_HOME: temp, REPO: 'one/repo', CODEOTTER_UPDATE_CHECK: '0' }, timeout: 10000 });
   assert.match(result.stdout, /without HTTP/);
 
-  // Normal node server.ts startup still serves the same scoped API against throwaway storage.
   const portProbe = createServer();
   await new Promise<void>(resolve => portProbe.listen(0, '127.0.0.1', () => resolve()));
   const port = (portProbe.address() as AddressInfo).port;
@@ -123,12 +117,10 @@ try {
   assert.equal(liveBoard?.reviewed[0].pr.url, complete.pr.url);
   const stopped = once(backend, 'exit'); backend.kill(); await stopped; backend = null;
 
-  // Actual terminal widgets: cached review, automatic queue, organization switch and stale results.
   const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
   const output = Object.assign(new PassThrough(), { isTTY: true, columns: 110, rows: 35 }); output.on('data', () => {});
   const term = blessed.screen({ input, output, terminal: 'xterm', smartCSR: true, fullUnicode: true });
   screen = term;
-  // @types/blessed types the no-argument screenshot() as void; it returns the SGR text.
   const screenshot = () => term.screenshot() as unknown as string;
   const focused = () => term.focused as unknown as Probe;
   const children = () => term.children as unknown as Probe[];
@@ -224,7 +216,7 @@ try {
   assert.equal(focused(), repoList);
   assert.equal(borderColor(repoList), 130);
   assert.equal(selectedColor(repoList), 142);
-  press('escape'); // Return the Changes pane to Review.
+  press('escape');
   press('S-tab'); await tick(); await tick();
   assert.equal(focused(), reviewPane);
   assert.match(reviewPane.content, /\+PR 1/);

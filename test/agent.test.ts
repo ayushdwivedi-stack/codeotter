@@ -1,6 +1,4 @@
-// The review agent (core/agent.ts through judge()) against a stubbed model server and a real local git repository: the tool
-// loop, calls written as text, servers without tool support, refusals, the step limit, CodeReviewer's adapter, the event log
-// and what a viewer without access to a related repository sees of it.
+// The review agent.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -33,7 +31,6 @@ const rules = { ...REVIEW_DEFAULTS, reflectMin: 0 };
 
 let bodies: Body[] = [];
 const realFetch = globalThis.fetch;
-// Answers request n with replies[n], the last one again after that.
 const serve = (...replies: ((body: Body) => Response)[]) => {
   bodies = [];
   globalThis.fetch = async (url, init) => {
@@ -55,7 +52,6 @@ writeFileSync(join(repo, "src", "use.ts"), "import { add } from './math.ts';\nex
 writeFileSync(join(repo, "secret", "key.txt"), "add the hidden value\n");
 git("init", "-q", "-b", "main");
 git("add", ".");
-// a symbolic link to a path outside the repository, written straight into the index so no privilege is needed
 const link = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo, input: "../../outside.txt", encoding: "utf8" }).trim();
 git("update-index", "--add", "--cacheinfo", `120000,${link},src/link.ts`);
 git("commit", "-q", "-m", "one");
@@ -94,7 +90,6 @@ test("a review: the model reads a file, then submits; the log holds every step",
   assert.match(JSON.stringify(bodies[1].messages.at(-1)), /export const two/);
   assert.deepEqual(log.entries.map((e) => e.type), ["start", "text", "tool", "tool", "end"]);
   assert.deepEqual(tools(log.entries), ["read:ok", "submit_review:ok"]);
-  // a follower that applies the updates holds the same log
   const replay: AgentEntry[] = [];
   for (const u of updates) {
     if ("entry" in u) { replay[u.i] = u.entry; continue; }

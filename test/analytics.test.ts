@@ -1,6 +1,4 @@
-// Analytics: token metering of model calls, cost estimates, and the /api/analytics report through app.request() against an
-// in-process fake PocketBase (fetch is stubbed; nothing leaves the process): aggregation over a period, the ?org= scope,
-// and a developer seeing only assigned repositories.
+// Token metering, cost estimates and the Analytics report.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +15,6 @@ test("analytics: metering, cost and the scoped report", async (ctx) => {
   const PB = "http://pb.test";
   Object.assign(process.env, { CODEOTTER_HOME: home, PATH: dirname(process.execPath), REPO: "acme/api", CODEOTTER_UPDATE_CHECK: "0", PB_URL: PB });
 
-  // ---- fake PocketBase and model endpoints ----
   const users = [{ id: "o1", role: "owner", name: "Owner" }, { id: "a1", role: "admin", name: "Admin" }, { id: "d1", role: "developer", name: "Dev" }];
   const tokens: Record<string, string> = { towner: "o1", tadmin: "a1", tdev: "d1" };
   const settings: Json = { repos: ["acme/api", "acme/secret", "other/tool"], access: { d1: ["acme/api"] } };
@@ -53,7 +50,6 @@ test("analytics: metering, cost and the scoped report", async (ctx) => {
   };
   ctx.after(() => { globalThis.fetch = realFetch; rmSync(home, { recursive: true, force: true }); });
 
-  // ---- metering and cost ----
   const { askModel, metered, newUsage } = await import("../core/models.ts");
   const { estimateCost, priceOf, totals } = await import("../core/analytics.ts");
   {
@@ -77,7 +73,6 @@ test("analytics: metering, cost and the scoped report", async (ctx) => {
   assert.equal(estimateCost(null, { provider: "jev", model: "jev-latest", local: false }, newUsage()), null, "hosted System One reports no usage");
   ctx.diagnostic("model calls are metered per run; cost comes from the provider, the price table, or is unknown; local is $0");
 
-  // ---- events ----
   const now = Date.now();
   const ago = (h: number) => new Date(now - h * 3600e3).toISOString();
   const run = (repo: string, n: number, at: string, x: Partial<Json> = {}): Json => ({
@@ -94,7 +89,6 @@ test("analytics: metering, cost and the scoped report", async (ctx) => {
     { kind: "posted", url: "https://github.com/acme/api/pull/1", repo: "acme/api", at: ago(3), count: 2 },
     { kind: "dismissed", url: "https://github.com/acme/secret/pull/2", repo: "acme/secret", at: ago(4), count: 1 },
   ];
-  // stored as the store writes them: copies of kind, repo, url and at, and the event in `data`
   events.push(...seed.map((e) => ({ kind: e.kind, repo: e.repo, url: e.url, at: e.at, data: e })));
 
   const { initializeCore } = await import("../core/server.ts");
@@ -112,7 +106,6 @@ test("analytics: metering, cost and the scoped report", async (ctx) => {
     assert.equal(stat(body, "Reviews")?.value, 3, "acme only, inside 7 days");
     assert.match(String(stat(body, "Reviews")?.hint), /^2 pull requests/);
     assert.equal(stat(body, "Findings")?.value, 4 + 4 + 3);
-    // posted 4 + 0 + 4 (runs) + 2 (by hand); applied 1 + 2 + 1
     assert.equal(stat(body, "Acceptance rate")?.value, "40%");
     assert.equal(stat(body, "Acceptance rate")?.hint, "4 applied · 10 posted · 1 dismissed");
     assert.equal(stat(body, "Tokens")?.value, "3,600");

@@ -1,6 +1,4 @@
-// Review requests and merge times from each git server adapter (core/forges.ts): what the open and merged pull request
-// lists already carry becomes reviewRequests / reviewedBy / mergedAt on the normalized pull request, with no request per
-// pull request. fetch is stubbed; nothing leaves the machine.
+// Review requests and merge times per git server.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeForge, ownReview } from "../core/forges.ts";
@@ -25,7 +23,6 @@ test("review requests and merged pull requests from the git server adapters", as
   assert.equal(ownReview("CodeOtter inline suggestions"), true);
   assert.equal(ownReview("LGTM"), false);
 
-  // ---- Forgejo / Gitea: pending requests only; null means none, a missing key means the server did not say ----
   {
     const g = makeForge("gitea", { kind: "gitea", label: "Gitea", url: "https://gitea.test", token: "t" } satisfies ForgeConfig);
     const pull = (n: number, extra: object) => ({ number: n, title: `p${n}`, head: { ref: `b${n}`, sha: `s${n}` }, base: { ref: "main" }, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-02T00:00:00Z", ...extra });
@@ -45,7 +42,6 @@ test("review requests and merged pull requests from the git server adapters", as
   }
   ctx.diagnostic("Gitea: requested reviewers and teams, merged list");
 
-  // ---- Bitbucket Cloud: reviewers and participants asked for in the same list request ----
   {
     const bb = makeForge("bitbucket", { kind: "bitbucket", label: "Bitbucket", fixed: true, url: "https://bitbucket.org", token: "tok", user: "me@example.com" } satisfies ForgeConfig);
     const API = "https://api.bitbucket.org/2.0/repositories/team/app/pullrequests";
@@ -67,7 +63,6 @@ test("review requests and merged pull requests from the git server adapters", as
   }
   ctx.diagnostic("Bitbucket Cloud: pending reviewers and who reviewed from participants");
 
-  // ---- Bitbucket Data Center: reviewer status on each pull request ----
   {
     const dc = makeForge("bitbucketdc", { kind: "bitbucketdc", label: "Bitbucket Data Center", url: "https://bb.corp", token: "dc" } satisfies ForgeConfig);
     const API = "https://bb.corp/rest/api/latest/projects/PROJ/repos/app/pull-requests";
@@ -79,7 +74,6 @@ test("review requests and merged pull requests from the git server adapters", as
   }
   ctx.diagnostic("Bitbucket Data Center: reviewer status");
 
-  // ---- Azure DevOps: votes; groups can be pending, the author's own vote does not count ----
   {
     const az = makeForge("azure", { kind: "azure", label: "Azure DevOps", fixed: true, url: "https://dev.azure.com", token: "pat", orgs: ["contoso"] } satisfies ForgeConfig);
     const G = "https://dev.azure.com/contoso/Web%20Shop/_apis/git/repositories/api/pullrequests";
@@ -96,7 +90,6 @@ test("review requests and merged pull requests from the git server adapters", as
   }
   ctx.diagnostic("Azure DevOps: votes");
 
-  // ---- GitLab: assigned reviewers (all pending: the list does not say who reviewed), merged_at ----
   {
     const gl = makeForge("gitlab", { kind: "gitlab", label: "GitLab", url: "https://gitlab.example", token: "glpat" } satisfies ForgeConfig);
     const P = "https://gitlab.example/api/v4/projects/acme%2Fapi/merge_requests";

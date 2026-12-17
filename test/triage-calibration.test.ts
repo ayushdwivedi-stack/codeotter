@@ -1,5 +1,4 @@
-// bin/calibrate-triage.ts: the threshold maths and rule, and a run over a labelled set with a stubbed System One that goes
-// through the product's own scoreTriage() and is not asked twice for the same change.
+// Triage calibration.
 import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +16,6 @@ test("triage calibration: metrics, threshold rule, scoring with a cache", async 
   const { s1ConfigFrom } = await import("../core/models.ts");
 
   const many = (label: Scored["label"], risk: number, n: number): Scored[] => Array.from({ length: n }, (_, i) => ({ id: `${label}-${risk}-${i}`, label, risk, blast: 0 }));
-  // 20 bad: 10 at 100, 5 at 75, 5 at 25. 20 clean: 2 at 75, 8 at 50, 10 at 0.
   const scored = [...many("reverted", 100, 10), ...many("incident", 75, 5), ...many("reverted", 25, 5), ...many("clean", 75, 2), ...many("clean", 50, 8), ...many("clean", 0, 10)];
   const rows = thresholdRows(scored, [25, 50, 75, 100]);
   const at = (t: number) => { const r = rows.find((x) => x.threshold === t); assert.ok(r); return r; };
@@ -35,7 +33,6 @@ test("triage calibration: metrics, threshold rule, scoring with a cache", async 
   assert.equal(auc([...many("reverted", 100, 2), ...many("clean", 75, 2)]), 1);
   ctx.diagnostic("precision, recall, F1, stop rate, Wilson bound and AUC match hand-computed values");
 
-  // 25 has full recall and 67% precision, but its lower bound (49%) does not beat the 50% of stopping at random
   assert.equal(recommend(rows, 0.5, { rule: "recall", minPrecision: 0.6 })?.threshold, 75, "equal recall at 50 and 75: the more precise one");
   assert.equal(recommend(rows, 0.4, { rule: "recall", minPrecision: 0.6 })?.threshold, 25);
   assert.equal(recommend(rows, 0.5, { rule: "recall", minPrecision: 0.9 })?.threshold, 100);

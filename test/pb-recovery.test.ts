@@ -9,7 +9,6 @@ import { test } from 'node:test';
 
 test('PocketBase recovery', async (ctx) => {
 
-// Fully isolated: fake binary and HTTP transport, never connect to live storage.
 const home = mkdtempSync(join(tmpdir(), 'codeotter-pb-recovery-'));
 let available = false;
 let starts = 0;

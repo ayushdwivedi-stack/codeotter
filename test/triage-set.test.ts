@@ -1,5 +1,4 @@
-// bin/triage-set.ts: labels taken from GitHub history only where a revert names the pull request, and clean only where
-// nothing in the repository mentions it after the merge. gh is a stub; nothing leaves the machine.
+// The triage set builder.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

@@ -1,6 +1,4 @@
-// Related repositories on Forgejo and Gitea (core/clones.ts): no code search API, so a cached shallow clone of the default
-// branch and `git grep`. Real git against two local servers (`git http-backend`), each answering only its own token, in a
-// temp CODEOTTER_HOME. Every git process CodeOtter starts is recorded: where it ran, what it was given.
+// Cached clones of related repositories.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import type { SpawnOptions } from "node:child_process";
@@ -63,7 +61,6 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
   const elsewhere = await serve("elsewhere", "none");
   const gitea = await serve("gitea", "gitea-secret-token");
   const forgejo = await serve("forgejo", "forgejo-secret-token");
-  // A repository on a server: `files` on its default branch `trunk`, and a side branch that must not be searched.
   const push = (s: Server, repo: string, files: Record<string, string>) => {
     const src = join(work, `src-${repo.replace("/", "-")}`);
     const bare = join(s.root, ...`${repo}.git`.split("/"));
@@ -101,7 +98,6 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     const at = (r: { relatedCallers: { file: string; line: number }[] }) => r.relatedCallers.map((c) => `${c.file}:${c.line}`);
     const dir = (s: Server, repo: string) => clones.cloneDir(`${s.origin}/${repo}.git`);
 
-    // <search>
     push(gitea, "acme/web", {
       "src/a file.ts": "import { totalPrice } from 'cart';\n\nconst t = totalPrice(items);\n",
       "src/old.ts": "totalPriceOld();\nmyTotalPrice();\n",
@@ -121,9 +117,7 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     const dev = rel.forViewer(record, ["gitea~acme/api"]);
     assert.deepEqual([dev.outsideDiffImpact.relatedCallers, dev.outsideDiffImpact.related, dev.outsideDiffImpact.relatedHidden], [[], [], 2], "a developer without the repository gets a count only");
     ctx.diagnostic("Gitea and Forgejo: usages from the default branch, whole words, code files, filtered per developer");
-    // </search>
 
-    // <safety>
     assert.ok(calls.length > 0);
     for (const c of calls) {
       assert.ok([dir(gitea, "acme/web"), dir(forgejo, "acme/shop")].includes(c.cwd), `cwd is the clone: ${c.cwd}`);
@@ -146,9 +140,7 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     assert.deepEqual(await clones.searchClone(src, service, "total.rice", 5), [], "fixed string");
     for (const url of ["file:///etc/repo.git", "ssh://h/x.git", "https://user:pw@h/x.git", "--upload-pack=x"]) await assert.rejects(clones.searchClone({ ...src, url }, service, "x", 5), /Refusing a clone URL/);
     ctx.diagnostic("git runs in the clone only, token in the fetch's environment only, symbols as fixed strings");
-    // </safety>
 
-    // <cache>
     let n = fetches();
     await impact(["gitea~acme/web"], ["totalPrice", "myTotalPrice"]);
     assert.equal(fetches(), n, "a fresh clone is searched without the network");
@@ -161,22 +153,18 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     await Promise.all([1, 2, 3].map(() => impact(["gitea~acme/ops"])));
     assert.equal(fetches(), n + 1, "one fetch per repository at a time");
     ctx.diagnostic("cache: fresh clones stay offline, stale ones update, concurrent reviews share a fetch");
-    // </cache>
 
-    // <isolation>
     const mixed = await impact(["gitea~acme/web", "gitea~acme/gone", "forgejo~acme/shop"]);
     assert.deepEqual(mixed.related.map((r) => r.status), ["ok", "failed", "ok"]);
     assert.match(mixed.related[1].error || "", /not found/i);
     assert.ok(!existsSync(dir(gitea, "acme/gone")), "a failed clone leaves nothing behind");
     clones.CLONE_LIMITS.freshMs = 0;
-    // a damaged clone, in a data directory inside another repository, is replaced and never searches that repository
     git(["init", "-q"], home);
     writeFileSync(join(home, "own.ts"), "totalPrice(own);\n");
     git(["add", "own.ts"], home);
     rmSync(join(dir(gitea, "acme/ops"), "objects"), { recursive: true });
     writeFileSync(join(dir(gitea, "acme/ops"), "HEAD"), "broken");
     assert.deepEqual(at(await impact(["gitea~acme/ops"])), ["ops.ts:1"]);
-    // server trouble keeps the clone and is reported; a refused token deletes it
     gitea.mode = "down";
     const down = await impact(["gitea~acme/web", "forgejo~acme/shop"]);
     assert.deepEqual(down.related.map((r) => r.status), ["failed", "ok"]);
@@ -200,9 +188,7 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     assert.match((await impact(["gitea~acme/web"])).related[0].error || "", /access token/);
     FORGES.gitea.token = "gitea-secret-token";
     ctx.diagnostic("isolation: missing, damaged, unreachable, redirecting, hanging and refused repositories fail alone");
-    // </isolation>
 
-    // <bounds>
     const noise = (kb: number) => Array.from({ length: kb * 16 }, () => Math.random().toString(36).slice(2).padEnd(63, "q").slice(0, 63)).join("\n");
     push(gitea, "acme/big", { "big.ts": `totalPrice(4);\n${noise(800)}` });
     clones.CLONE_LIMITS.repoBytes = 100e3;
@@ -229,7 +215,6 @@ test("related repositories on Forgejo and Gitea: cached clones and git grep", { 
     assert.deepEqual([existsSync(dir(gitea, "acme/web")), existsSync(dir(forgejo, "acme/shop"))], [false, true], "over the total: least recently used first");
     assert.deepEqual(at(await impact(["gitea~acme/web"])).length, 3, "cloned again when needed");
     ctx.diagnostic("bounds: size per clone, total size, idle time; an oversized repository is not fetched again");
-    // </bounds>
   } finally {
     for (const s of [gitea, forgejo, elsewhere]) s.close();
     rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

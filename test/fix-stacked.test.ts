@@ -1,7 +1,4 @@
-// /fix stacked: the command, the plan that applies a stored review's suggested changes to the head, the fix branch and
-// pull request (fork refusals, skipped patches, idempotent re-runs), and each adapter's API calls.
-// Runs core/fix.ts and core/pr-tools.ts blocks with stubs; the forge adapters run against a stubbed fetch (Bitbucket's in fix-stacked-bitbucket.test.ts), GitHub's
-// against a stubbed gh. Nothing leaves the machine.
+// Stacked fix pull requests.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,15 +21,12 @@ test("/fix stacked", async (ctx) => {
   const { makeForge, FIX_BRANCH_RE } = await import("../core/forges.ts");
   const { parseCommand } = await import("../core/pr-tools.ts");
 
-  // ---------------------------------------------------------------------------------------------------------------
   assert.deepEqual(parseCommand("/fix stacked"), { cmd: "fix", arg: "stacked" });
   assert.deepEqual(parseCommand("  /FIX   Stacked \nplease"), { cmd: "fix", arg: "Stacked" });
   assert.deepEqual(parseCommand("/fix 2"), { cmd: "fix", arg: "2" });
   assert.ok(FIX_BRANCH_RE.test("codeotter/fix-7-abc1234") && !FIX_BRANCH_RE.test("codeotter/fix-7-abc1234/x") && !FIX_BRANCH_RE.test("feature/fix-7-abc1234"));
   ctx.diagnostic("command parsing and the fix branch name");
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // The plan: suggestions are located in the head by their reviewed lines plus context.
   const reviewedText = ["export function total(items) {", "  const t = sum(items);", "  return t * 1.15;", "}", "", "export const name = 'cart';", ""].join("\n");
   const fTax: Finding = { file: "src/cart.js", line: 3, severity: "high", title: "Tax applied twice", detail: "", suggestion: "  return t;" };
   const fName: Finding = { file: "src/cart.js", line: 6, severity: "low", title: "Name", detail: "", suggestion: "export const name = \"cart\";" };
@@ -44,13 +38,11 @@ test("/fix stacked", async (ctx) => {
     assert.deepEqual(plan.files, [{ path: "src/cart.js", content: reviewedText.replace("  return t * 1.15;", "  return t;").replace("'cart'", "\"cart\"") }]);
   }
   {
-    // lines moved down by two in the head: still found by content
     const head = new Map([["src/cart.js", `// header\n// more\n${reviewedText}`]]);
     const plan = fix.planStackedFix([{ n: 1, f: fTax }], same, head);
     assert.equal(plan.files[0].content, `// header\n// more\n${reviewedText.replace("  return t * 1.15;", "  return t;")}`);
   }
   {
-    // the head changed the line: skipped and named; an already-made change is told apart
     const stale = new Map([["src/cart.js", reviewedText.replace("  return t * 1.15;", "  return t * 1.2;")]]);
     const done = new Map([["src/cart.js", reviewedText.replace("  return t * 1.15;", "  return t;")]]);
     assert.deepEqual(fix.planStackedFix([{ n: 1, f: fTax }], same, stale).skipped.map((s) => s.why), ["no longer applies to the head"]);
@@ -59,21 +51,17 @@ test("/fix stacked", async (ctx) => {
     assert.deepEqual(fix.planStackedFix([{ n: 1, f: { ...fTax, line: 99 } }], same, same).skipped.map((s) => s.why), ["lines outside the reviewed file"]);
   }
   {
-    // a multi-line replacement, and a later one overlapping it
     const plan = fix.planStackedFix([{ n: 1, f: fBody }, { n: 2, f: fTax }], same, same);
     assert.deepEqual(plan.applied.map((t) => t.n), [1]);
     assert.deepEqual(plan.skipped.map((s) => [s.n, s.why]), [[2, "overlaps finding 1"]]);
     assert.equal(plan.files[0].content, reviewedText.replace("  const t = sum(items);\n  return t * 1.15;", "  return sum(items);"));
   }
   {
-    // CRLF files stay CRLF
     const crlf = new Map([["src/cart.js", reviewedText.replace(/\n/g, "\r\n")]]);
     assert.equal(fix.planStackedFix([{ n: 1, f: fTax }], crlf, crlf).files[0].content, reviewedText.replace("  return t * 1.15;", "  return t;").replace(/\n/g, "\r\n"));
   }
   ctx.diagnostic("suggestions apply to the head or are skipped with a reason");
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // fixStacked: real blocks, stubbed store, PR read, files, ops, comment and audit.
   const HEAD = "abc1234def5678abc1234def5678abc1234def56";
   const REVIEWED = "9999999def5678abc1234def5678abc1234def56";
   type Call = [string, ...unknown[]];
@@ -128,7 +116,6 @@ test("/fix stacked", async (ctx) => {
   ctx.diagnostic("opens a fix PR into the head branch, comments the link, audits");
 
   {
-    // re-run: the open fix PR and its branch are reused, nothing new is opened
     const t = load({ existing: { number: 8, url: "https://github.com/acme/shop/pull/8", branch: "codeotter/fix-7-1111111" } });
     const res = await t.fixStacked();
     assert.equal(res.updated, true);
@@ -140,7 +127,6 @@ test("/fix stacked", async (ctx) => {
   ctx.diagnostic("re-running updates the existing fix branch and PR");
 
   {
-    // reviewed at an older commit; one finding's lines changed since: applied one, skipped one, both listed
     const headText = reviewedText.replace("export const name = 'cart';", "export const name = 'basket';");
     const t = load({ reviewSha: REVIEWED, headText });
     const res = await t.fixStacked();
@@ -168,8 +154,6 @@ test("/fix stacked", async (ctx) => {
   }
   ctx.diagnostic("fork PRs and reviews without open suggestions are refused");
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // The comment command: /fix stacked runs fixStacked; a refusal is commented on the PR.
   {
     const calls: Call[] = [];
     const stubs: Record<string, unknown> = {
@@ -194,8 +178,6 @@ test("/fix stacked", async (ctx) => {
   }
   ctx.diagnostic("/fix stacked comment command and its refusal comment");
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // Adapters: the calls each one makes, built in core/forges.ts (and git.ts for GitHub).
   type Sent = { method: string; url: string; body?: Record<string, unknown> };
   let sent: Sent[] = [];
   let reply: (s: Sent) => unknown = () => ({});
@@ -228,7 +210,6 @@ test("/fix stacked", async (ctx) => {
     ]);
     assert.deepEqual(sent[1].body, { new_branch_name: "codeotter/fix-7-abc1234", old_ref_name: HEAD, old_branch_name: "fix-tax" });
     assert.deepEqual(sent[3].body, { branch: "codeotter/fix-7-abc1234", message: "fix: m", files: [{ operation: "update", path: "src/cart.js", content: b64("fixed\n"), sha: "blob1" }] });
-    // an old server that branched from the moved head branch: the branch is removed and the run refused
     sent = [];
     reply = (s) => s.method === "GET" && s.url.includes("/branches/") ? new Response("", { status: 404 }) : s.url.endsWith("/branches") ? { commit: { id: "f".repeat(40) } } : {};
     await assert.rejects(gt.commit("forgejo~acme/shop", commit), /fix-tax moved past abc1234/);
@@ -292,7 +273,6 @@ test("/fix stacked", async (ctx) => {
   }
   ctx.diagnostic("unsafe paths are refused");
 
-  // GitHub: the git data API through gh, as the repository's writer.
   {
     const gh: [string, string, unknown][] = [];
     const ghApi = async (_repo: string, method: string, path: string, body?: unknown) => {

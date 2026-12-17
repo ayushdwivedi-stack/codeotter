@@ -1,7 +1,4 @@
-// codeotter/checks as a GitHub check run (in progress, completed with scores, gates and annotations in batches of 50,
-// failed with the model's error), the commit status fallback (no App on the repository, other git servers), and
-// /override: requested reviewers (users and team members) only, never the author, only with the setting on; recorded,
-// audited and republished. A temp CODEOTTER_HOME with file storage, PATH cut to node's directory (no gh), fetch stubbed.
+// Check runs and check overrides.
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -11,7 +8,7 @@ import { test } from "node:test";
 
 test("check runs and check overrides", async (ctx) => {
   const home = mkdtempSync(join(tmpdir(), "codeotter-check-runs-"));
-  mkdirSync(join(home, "scores")); // the server creates it at startup
+  mkdirSync(join(home, "scores"));
   Object.assign(process.env, { CODEOTTER_HOME: home, PATH: dirname(process.execPath), CODEOTTER_UPDATE_CHECK: "0", GITEA_URL: "https://gitea.example", GITEA_TOKEN: "gt" });
   delete process.env.PB_URL;
   const realFetch = globalThis.fetch;
@@ -51,7 +48,6 @@ test("check runs and check overrides", async (ctx) => {
     ...over,
   });
 
-  // --- payloads
   assert.equal(mc.checkConclusion({ gates, review: { verdict: "approve" } as ReviewRecord["review"] }), "failure");
   assert.equal(mc.checkConclusion({ gates: gates.filter((g) => g.mode !== "block"), review: { verdict: "approve" } as ReviewRecord["review"] }), "neutral");
   assert.equal(mc.checkConclusion({ gates: [gates[0]], review: { verdict: "request_changes" } as ReviewRecord["review"] }), "neutral");
@@ -81,7 +77,6 @@ test("check runs and check overrides", async (ctx) => {
   assert.equal(mc.completedRunBodies(record("https://github.com/acme/app/pull/5", [])).length, 1, "no findings: one request, no annotations");
   ctx.diagnostic("completed run: 120 annotations go out as 50 + 50 + 20, conclusion and summary on the first");
 
-  // --- the commit status stands in on other git servers, only when custom checks ran
   routes = (c) => (c.url.startsWith("https://gitea.example/api/v1/repos/acme/app/statuses/") ? json({}) : null);
   const forgeRec = record("https://gitea.example/acme/app/pulls/5", many);
   await mc.checksFinished("gitea~acme/app", forgeRec, true);
@@ -93,12 +88,10 @@ test("check runs and check overrides", async (ctx) => {
   assert.equal(calls.length, 0, "no custom checks: no status");
   ctx.diagnostic("other git servers: the codeotter/checks status, no check run");
 
-  // --- GitHub without the App: the status through gh (cut from PATH here), never the Checks API
   await assert.rejects(mc.checksFinished("acme/app", record("https://github.com/acme/app/pull/5", []), true), /gh api/);
   assert.equal(calls.filter((c) => c.url.includes("check-runs")).length, 0);
   ctx.diagnostic("GitHub without an App: falls back to the commit status");
 
-  // --- GitHub with the App installed: one check run, in progress then completed
   const pem = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
   await store.setSetting("githubApp", { id: 77, pem });
   forgetAppTokens();
@@ -141,7 +134,6 @@ test("check runs and check overrides", async (ctx) => {
   assert.match(String((failed.output as { summary: string }).summary), /Model provider answered 500: overloaded/);
   ctx.diagnostic("App installed: check run created in progress, completed in 3 requests, failure carries the error");
 
-  // an App without "Checks: write" (created before it was asked for): 403, then the status, then no retry for a while
   const permitted = routes;
   routes = (c) => (new URL(c.url).pathname.startsWith("/repos/acme/old/check-runs") ? json({ message: "Resource not accessible by integration" }, 403) : new URL(c.url).pathname === "/repos/acme/old/installation" ? json({ id: 9 }) : permitted(c));
   calls.length = 0;
@@ -151,7 +143,6 @@ test("check runs and check overrides", async (ctx) => {
   routes = permitted;
   ctx.diagnostic("Checks API refused (403): falls back to the commit status");
 
-  // --- /override
   assert.deepEqual(parseCommand("/override all shipped separately"), { cmd: "override", arg: "all shipped separately" });
   const open = gates.filter((g) => !g.pass);
   assert.deepEqual(mc.parseOverride("changelog entry docs live in the wiki", open), { gates: [gates[1]], reason: "docs live in the wiki" });
@@ -162,7 +153,6 @@ test("check runs and check overrides", async (ctx) => {
   ctx.diagnostic("override arguments: longest name, quoted name, all; reason required and sanitised");
 
   await store.put(record(url, many));
-  // setting off (the default)
   assert.equal(await mc.overrideRefusal("acme/app", 5, "dev", { login: "rev" }), "Check overrides are off for this repository");
   await store.setSetting("repoSettings", { "acme/app": { review: { overrides: true } }, "gitea~acme/app": { review: { overrides: true } } });
   assert.equal(await mc.overrideRefusal("acme/app", 5, "dev", { login: "rev" }), "", "requested reviewer");
@@ -193,7 +183,6 @@ test("check runs and check overrides", async (ctx) => {
   assert.deepEqual(mc.checksStatus(gates, overAll), { state: "success", description: "0/2 passed; overridden: Changelog entry, Docs" });
   ctx.diagnostic("overrides: stored per head commit, audited (refusals too), republished; status description names them");
 
-  // --- the forge equivalent: Gitea's requested reviewers and teams
   routes = (c) => {
     const u = new URL(c.url);
     if (u.pathname === "/api/v1/repos/acme/app/pulls/5") return json({ number: 5, requested_reviewers: [{ login: "gr" }], requested_reviewers_teams: [{ id: 3 }] });

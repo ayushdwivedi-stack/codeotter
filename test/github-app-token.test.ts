@@ -1,6 +1,4 @@
-// The GitHub App's installation tokens, one cache for two uses: posting as the app bot (per repository, falling back to
-// the operator's credential) and gh calls on an install whose only GitHub credential is the App (per owner the call
-// names, never guessed between installations). A temp CODEOTTER_HOME with file storage and a stubbed fetch.
+// GitHub App installation tokens.
 import assert from "node:assert/strict";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";

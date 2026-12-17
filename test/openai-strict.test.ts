@@ -1,8 +1,4 @@
-// OpenAI answers HTTP 400 to sampling parameters on GPT-5 and later, o-series and gpt-chat models. This runs against a stand-in
-// that rejects them the same way (test/helpers/openai-strict.ts), in two parts:
-//   1. the stand-in itself: every row of its table, the same bodies accepted for older ids, a plain request accepted for all;
-//   2. the CLI end to end: `codeotter review --provider openai`, with and without --model, must get 200 on every request.
-// CODEOTTER_TEST_BIN points part 2 at another launcher, e.g. an installed release, to show that release fails here.
+// Requests checked by the strict OpenAI stand-in.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +9,6 @@ import { promptOf, REASONING_IDS, reviewAnswer, startStrictOpenAI, strictOpenAI 
 import type { ChatBody, SeenRequest } from "./helpers/openai-strict.ts";
 
 const messages = [{ role: "user", content: "hi" }];
-// Written out here, not read from the stand-in: what OpenAI names for each parameter, with the value that triggers it.
 const ROWS: { extra: ChatBody; param: string; code: string; message: string }[] = [
   { extra: { temperature: 0.2 }, param: "temperature", code: "unsupported_value", message: "Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported." },
   { extra: { top_p: 0.5 }, param: "top_p", code: "unsupported_value", message: "Unsupported value: 'top_p' does not support 0.5 with this model. Only the default (1) value is supported." },
@@ -27,11 +22,9 @@ const ROWS: { extra: ChatBody; param: string; code: string; message: string }[] 
 ];
 type ErrorJson = { error?: { message?: string; type?: string; param?: string | null; code?: string | null } };
 
-// One request as the log line shows it: the model, the sorted body keys and the status.
 const line = (r: SeenRequest) => `${String(r.body.model)} [${Object.keys(r.body).sort().join(",")}] ${r.status}${r.error ? ` ${r.error}` : ""}`;
 
 test("openai strict stand-in and the CLI against it", async (ctx) => {
-  // Part 1: the stand-in's own table.
   const tableProblems: string[] = [];
   const ask = (model: string, extra: ChatBody = {}) => strictOpenAI({ model, messages, ...extra }, () => "ok");
   for (const id of ["gpt-6.2-sol", "openai/o3"]) {
@@ -50,7 +43,6 @@ test("openai strict stand-in and the CLI against it", async (ctx) => {
     const { status, json } = ask(id);
     if (status !== 200) tableProblems.push(`stand-in: ${id} with only model and messages should be 200, got ${status} ${JSON.stringify(json)}`);
   }
-  // The defaults are accepted (as is null, which OpenAI reads as not sent); the first matching row names the error.
   const defaults = ask("gpt-6.2-sol", { temperature: 1, top_p: 1, frequency_penalty: 0, presence_penalty: 0, max_completion_tokens: 16000, stop: null });
   if (defaults.status !== 200) tableProblems.push(`stand-in: gpt-6.2-sol with every default value should be 200, got ${JSON.stringify(defaults.json)}`);
   const both = (ask("gpt-6.2-sol", { max_tokens: 16000, temperature: 0.2 }).json as ErrorJson).error;
@@ -58,7 +50,6 @@ test("openai strict stand-in and the CLI against it", async (ctx) => {
   assert.deepEqual(tableProblems, [], "stand-in table is wrong:\n" + tableProblems.join("\n"));
   ctx.diagnostic(`stand-in: ${ROWS.length} rows x 2 reasoning ids rejected, the same bodies accepted for gpt-4o and gpt-4.1, ${REASONING_IDS.length} reasoning ids accept a plain request`);
 
-  // Part 2: the CLI. Throwaway home and repository; provider key variables are not passed on.
   const problems: string[] = [];
   const bin = process.env.CODEOTTER_TEST_BIN || resolve("bin/codeotter.mjs");
   const temp = mkdtempSync(join(tmpdir(), "codeotter-strict-"));
@@ -85,7 +76,6 @@ test("openai strict stand-in and the CLI against it", async (ctx) => {
     });
 
     for (const [name, model] of [["A (--model gpt-6.2-sol)", "gpt-6.2-sol"], ["B (no --model)", undefined]] as const) {
-      // One finding, so the self-check pass runs after the review pass: both go through the same body builder.
       const mock = await startStrictOpenAI(reviewAnswer("app.js"));
       let result: Awaited<ReturnType<typeof run>>;
       try {
@@ -107,7 +97,7 @@ test("openai strict stand-in and the CLI against it", async (ctx) => {
       if (result.code !== 0) mine.push(`exit code ${result.code}: ${result.stderr.trim().slice(-400)}`);
       else {
         let scores: unknown;
-        try { scores = (JSON.parse(result.stdout) as { scores?: unknown }).scores; } catch { /* reported below */ }
+        try { scores = (JSON.parse(result.stdout) as { scores?: unknown }).scores; } catch { }
         if (!scores) mine.push(`stdout is not JSON with scores: ${result.stdout.slice(0, 200)}`);
       }
       for (const p of mine) problems.push(`case ${name}: ${p}`);

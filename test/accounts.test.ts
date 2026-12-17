@@ -1,6 +1,4 @@
-// Accounts: the developer role, per-account repositories, invites and refused sign-ins. The first half runs the real
-// <roles> and <visibility> blocks with stubs; the second starts core/server.ts against an in-memory fake PocketBase in a
-// temp CODEOTTER_HOME, with gh off PATH and outbound fetch blocked, and checks every developer-reachable endpoint.
+// Account roles, repository access, invites and refused sign-ins.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,7 +13,6 @@ import { serverBlocks } from "./helpers/server-blocks.ts";
 type Account = { id: string; role: string; name?: string; email?: string; verified?: boolean };
 type Invite = { id: string; provider: string; pb: string; login: string; role: string; repos: string[] };
 type Viewer = { user?: { id: string } | null; role: string };
-// What the <roles> and <visibility> blocks return, as far as the tests use it.
 type Roles = {
   admit: (record: Account, providers: string[], username?: string) => Promise<string>;
   allowed: (role: string, access: string) => boolean;
@@ -24,7 +21,6 @@ type Roles = {
   canSeeRepo: (viewer: Viewer, repo: string) => Promise<boolean>;
   assertRepo: (viewer: Viewer, repo: string) => Promise<void>;
 };
-// The server's JSON replies, as far as the tests read them.
 type Board = { repos: string[]; settingsPages: unknown[]; onboardingNeeded: boolean; reviewed: { pr: { url: string } }[] };
 type Row = { id: string; cells: Record<string, unknown>; settings: { values: unknown }; actions?: unknown };
 type AccountsPage = { values: { accounts: { rows: Row[] } }; sections: { id: string; fields: { key: string; options: { value: string; label?: string }[] }[] }[] };
@@ -33,7 +29,6 @@ type OAuthReply = { token: string; record: Account; meta: { username: string } }
 
 test("accounts: developer role, repository access, invites", async (ctx) => {
 
-// ---- Roles and visibility, with stubs ----
 const load = ({ users = [{ id: "o", role: "owner" }], invites = [], access = {} }: { users?: Account[]; invites?: Invite[]; access?: Record<string, string[]> } = {}) => {
   const settings: Record<string, unknown> & { invites: Invite[]; access: Record<string, string[]> } = { invites, access };
   const calls: { setRole: [string, string][] } = { setRole: [] };
@@ -64,21 +59,17 @@ const load = ({ users = [{ id: "o", role: "owner" }], invites = [], access = {} 
 ctx.diagnostic("developer passes the review level only; admin and owner levels are unchanged");
 
 {
-  // no owner yet: the first account is owner, invite or not
   const t = load({ users: [] });
   assert.equal(await t.admit({ id: "n1", role: "" }, ["github"], "anyone"), "owner");
   assert.deepEqual(t.calls.setRole, [["n1", "owner"]]);
-  // an account that already has a role keeps it
   const k = load();
   assert.equal(await k.admit({ id: "a", role: "admin" }, ["github"]), "admin");
   assert.deepEqual(k.calls.setRole, []);
-  // later accounts: refused without an invite
   const none = load();
   assert.equal(await none.admit({ id: "n2", role: "" }, ["github"], "stranger"), "");
   assert.deepEqual(none.calls.setRole, []);
 }
 {
-  // two first sign-ins at once: admissions run one at a time, so only one becomes owner
   const t = load({ users: [] });
   const both = await Promise.all([t.admit({ id: "f1", role: "" }, ["github"], "a"), t.admit({ id: "f2", role: "" }, ["github"], "b")]);
   assert.deepEqual(both.sort(), ["", "owner"]);
@@ -128,7 +119,6 @@ ctx.diagnostic("email invites match only a verified GitHub email; unverified or 
 }
 ctx.diagnostic("visibleRepos/canSeeRepo: owners and admins see everything, developers their onboarded assignments");
 
-// ---- The real server against a fake PocketBase ----
 const review = (repo: string, n: number, quality: number) => ({ pr: { url: `https://github.com/${repo}/pull/${n}`, number: n, title: `pr ${n}`, changedFiles: 1, additions: 1, deletions: 0 }, review: { verdict: "comment", scores: { quality }, findings: [], summary: "s", walkthrough: [] }, blast: { score: 10 }, at: new Date().toISOString(), model: "m" });
 const db: { users: Account[]; tokens: Record<string, string>; settings: Record<string, unknown> & { access: Record<string, string[]>; invites?: Invite[] }; reviews: ReturnType<typeof review>[]; deleted: string[]; oauth: OAuthReply[] } = {
   users: [{ id: "u-owner", role: "owner", name: "olive" }, { id: "u-admin", role: "admin", name: "adam" }, { id: "u-dev", role: "developer", name: "devon" }],
@@ -173,7 +163,6 @@ const port = await (async () => { const s = http.createServer(); const n = await
 const home = mkdtempSync(join(tmpdir(), "codeotter-accounts-"));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(path|pb_.*|gh_.*|github_.*|forgejo_.*|gitea_.*|repo|app_url|pr_scorer.*|codeotter.*|port|typesafe.*|anthropic.*|openai.*|minimax.*)$/i.test(k)));
 Object.assign(env, { PATH: dirname(process.execPath), CODEOTTER_HOME: home, PR_SCORER_DATA: join(home, ".local"), PORT: String(port), PB_URL: `http://127.0.0.1:${pbPort}`, REPO: "acme/api", CODEOTTER_UPDATE_CHECK: "0" });
-// Nothing leaves the machine: the server may only fetch 127.0.0.1 (the fake PocketBase); gh is not on PATH.
 const guard = 'const f=globalThis.fetch;globalThis.fetch=(u,i)=>{const h=new URL(typeof u==="string"||u instanceof URL?u:u.url).hostname;return h==="127.0.0.1"||h==="localhost"?f(u,i):Promise.reject(new Error("network blocked in test: "+h));};';
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const child = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(guard)}`, join(root, "core", "server.ts")], { env, cwd: home, stdio: ["ignore", "pipe", "pipe"] });
@@ -196,7 +185,6 @@ try {
   const secret = "https://github.com/acme/secret/pull/2";
   const mine = "https://github.com/acme/api/pull/1";
 
-  // Developer: only assigned repositories; the one settings page is their own MCP connections.
   const board = await call<Board>("/api/reviews?org=", { token: "tdev" });
   assert.equal(board.status, 200);
   assert.deepEqual(board.json.repos, ["acme/api"]);
@@ -234,7 +222,6 @@ try {
   assert.equal((await call(`/og.svg?pr=${encodeURIComponent(mine)}`, { token: "tdev" })).status, 200);
   ctx.diagnostic("reviews, re-reviews, triage, PR tools, suggestions, learnings and og image: 403 outside the developer's repositories");
 
-  // Admins see everything but Manage accounts; anonymous gets nothing once accounts exist.
   assert.deepEqual((await call<Board>("/api/reviews?org=", { token: "tadmin" })).json.repos, ["acme/api", "acme/secret", "other/tool"]);
   assert.equal((await call(`/api/triage?pr=${encodeURIComponent(secret)}`, { token: "tadmin" })).status, 200);
   assert.equal((await call("/api/settings/accounts", { token: "tadmin" })).status, 403);
@@ -242,7 +229,6 @@ try {
   assert.deepEqual((await call("/api/reviews")).json, { error: "Sign in to continue", login: true });
   ctx.diagnostic("admins see every repository; Manage accounts stays owner-only; anonymous is refused");
 
-  // Owner: invites, the accounts table and per-account repositories.
   const inv = await call("/api/settings/accounts", { token: "towner", method: "POST", body: { invite: { login: " BoB ", provider: "github", role: "developer", repos: ["acme/secret", "nope/x"] } } });
   assert.equal(inv.status, 200, JSON.stringify(inv.json));
   assert.equal((await call("/api/settings/accounts", { token: "towner", method: "POST", body: { invite: { login: "carol@x.io", provider: "github", role: "admin", repos: ["acme/api"] } } })).status, 200);
@@ -278,7 +264,6 @@ try {
   assert.equal((await call(`/api/triage?pr=${encodeURIComponent(secret)}`, { token: "tdev" })).status, 403, "unassigning takes effect at once");
   ctx.diagnostic("the gear dialog assigns repositories; access follows immediately");
 
-  // Sign-in: uninvited refused and deleted; invited matched by username or verified GitHub email.
   const signIn = async (reply: OAuthReply) => {
     db.oauth.push(reply);
     const start = await call("/api/auth/start?provider=github");
@@ -318,14 +303,12 @@ try {
   assert.equal(olive.location, "/", "existing accounts keep signing in with their role");
   ctx.diagnostic("uninvited sign-in is refused and its account deleted; invites match by username or verified GitHub email only");
 
-  // Pending invite removal.
   await call("/api/settings/accounts", { token: "towner", method: "POST", body: { invite: { login: "zed", provider: "github", role: "developer" } } });
   const zed = (db.settings.invites as Invite[])[0].id;
   assert.equal((await call<{ message: string }>("/api/settings/accounts/uninvite", { token: "towner", method: "POST", body: { item: `invite:${zed}` } })).json.message, "Invite removed.");
   assert.deepEqual(db.settings.invites, []);
   ctx.diagnostic("a pending invite is removed from its row");
 
-  // An account without a role (refused, or never admitted) has no session anywhere: only /auth/callback admits.
   db.users.push({ id: "u-norole", role: "", name: "bob", email: "", verified: false });
   db.tokens.tnorole = "u-norole";
   assert.equal((await call<{ user: unknown }>("/api/me", { token: "tnorole" })).json.user, null);
@@ -333,7 +316,6 @@ try {
   assert.equal(db.users.find((x) => x.id === "u-norole")?.role, "", "not admitted by a plain request");
   ctx.diagnostic("a role-less account is never admitted outside the sign-in callback");
 
-  // Repository settings: a save changes only what it sends; learnings live in the Learnings table, changed by row actions.
   const repoUrl = "/api/settings/repo?org=acme&repo=acme%2Fapi";
   type RepoPage = { values: { repo: RepoSettings; rules: { rows: { id: string; label: string; cells: { status: { text: string } } }[] } } };
   const page = async () => (await call<RepoPage>(repoUrl, { token: "towner" })).json.values;
@@ -344,12 +326,10 @@ try {
   assert.deepEqual(partial.rules.rows.map((r) => r.label), before.rules.rows.map((r) => r.label), "a partial save keeps learnings");
   assert.equal(partial.repo.postScores, true);
   assert.equal(partial.repo.maxFindings, before.repo.maxFindings, "other review values are merged, not reset");
-  // stale page: a learning added after the page loaded survives that page's Save
   assert.equal((await call("/api/learnings", { token: "towner", method: "POST", body: { repo: "acme/api", title: "added meanwhile" } })).status, 200);
   assert.equal((await call(repoUrl, { token: "towner", method: "POST", body: { repo: partial.repo } })).status, 200);
   const after = await page();
   assert.ok(after.rules.rows.some((r) => r.label.includes("added meanwhile")), JSON.stringify(after.rules));
-  // the row actions: switch off, lock refused while off, remove drops just that one; audited with the repository
   const drop = after.rules.rows[0];
   const act = (id: string, item: string) => call<{ message?: string; error?: string }>(`/api/settings/repo/${id}?org=acme&repo=acme%2Fapi`, { token: "towner", method: "POST", body: { item } });
   assert.equal((await act("switch", drop.id)).status, 200);

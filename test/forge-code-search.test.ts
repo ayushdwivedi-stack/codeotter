@@ -1,6 +1,4 @@
-// Code search for related-repository context on Azure DevOps (Code Search on almsearch.dev.azure.com) and Bitbucket Data
-// Center (the search REST API on the configured origin): request shape, hit mapping, "no code search" as null, other
-// failures thrown, and both through relatedImpact (core/related.ts). A temp CODEOTTER_HOME, fetch stubbed.
+// Code search on Azure DevOps and Bitbucket Data Center.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +33,6 @@ test("Azure DevOps and Bitbucket Data Center code search", async (ctx) => {
     const { makeForge } = await import("../core/forges.ts");
     const rel = await import("../core/related.ts");
 
-    // Azure DevOps
     const SEARCH = "https://almsearch.dev.azure.com/contoso/Web%20Shop/_apis/search/codesearchresults?api-version=7.1";
     const az = makeForge("azure", { kind: "azure", label: "Azure DevOps", fixed: true, url: "https://dev.azure.com", token: "pat", orgs: ["contoso"] });
     const azHits = (name = "api") => ({ count: 4, results: [
@@ -71,7 +68,6 @@ test("Azure DevOps and Bitbucket Data Center code search", async (ctx) => {
     assert.equal(sent.length, 0, "nothing is sent without a token");
     ctx.diagnostic("Azure DevOps: Code Search POST on almsearch.dev.azure.com, project + repository filters, PAT, null without the extension");
 
-    // Bitbucket Data Center
     const DC_SEARCH = "https://bb.corp.test/rest/search/latest/search";
     const dc = makeForge("bitbucketdc", { kind: "bitbucketdc", label: "Bitbucket Data Center", url: "https://bb.corp.test", token: "dc" });
     const repo = (key: string, slug: string) => ({ slug, project: { key } });
@@ -95,7 +91,6 @@ test("Azure DevOps and Bitbucket Data Center code search", async (ctx) => {
     await assert.rejects(dc.searchCode("bitbucketdc~PROJ/app", "totalPrice"), /failed \(503\)/);
     ctx.diagnostic("Bitbucket Data Center: search REST API on the configured origin, project and repo filters, null on 404");
 
-    // through related.ts: both feed related-repository context; no code search is reported as unsupported
     reset([
       ["POST", SEARCH, (_u, b) => ((b?.filters as { Repository?: string[] })?.Repository?.[0] === "web" ? azHits("web") : new Response("no", { status: 404 }))],
       ["POST", DC_SEARCH, (_u, b) => (String(b?.query).includes("repo:web") ? { code: { values: [{ repository: repo("PROJ", "web"), file: "src/checkout.ts", hitContexts: [[{ line: 10, text: "const t = <em>totalPrice</em>(items);" }]] }] } } : new Response("no", { status: 404 }))],

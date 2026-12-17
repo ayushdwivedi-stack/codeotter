@@ -1,6 +1,4 @@
-// Enterprise SSO (generic OpenID Connect on PocketBase's oidc2 slot). The first half runs the real <roles> block with
-// stubs: who admit() lets in through SSO. The second imports the settings pages and the HTTP app in a temp CODEOTTER_HOME
-// against an in-memory PocketBase behind a stubbed fetch: the Auth providers row, its save, invites and the login page.
+// Enterprise SSO.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +19,6 @@ type Provider = { name: string; clientId?: string; clientSecret?: string; displa
 
 test("sso: OpenID Connect sign-in, domain-gated email invites, auto-admit and Require SSO", async (ctx) => {
 
-// ---- admit() through SSO, with stubs ----
 const load = ({ invites = [], sso = null }: { invites?: Invite[]; sso?: Record<string, unknown> | null } = {}) => {
   const users: Account[] = [{ id: "o", role: "owner" }];
   const settings: Record<string, unknown> = { invites, access: {}, sso };
@@ -84,7 +81,6 @@ ctx.diagnostic("auto-admit is off by default, SSO-only and limited to the allowe
 }
 ctx.diagnostic("Microsoft directory-email invites still match");
 
-// ---- Settings page, save, invites and the login page against a fake PocketBase ----
 const home = mkdtempSync(join(tmpdir(), "codeotter-sso-"));
 Object.assign(process.env, { CODEOTTER_HOME: home, PATH: dirname(process.execPath), REPO: "acme/api", CODEOTTER_UPDATE_CHECK: "0", PB_URL: "http://pb.test" });
 delete process.env.PR_SCORER_RECOVERY;
@@ -163,7 +159,6 @@ ctx.diagnostic("Auth providers has an OIDC (SSO) row with issuer, client, displa
 ctx.diagnostic("saving discovers the endpoints, checks the issuer and fills PocketBase's oidc2 slot beside Forgejo's oidc");
 
 {
-  // accounts signed in through the old issuer: switching to ISSUER is refused
   db.identities.push({ provider: "oidc2", recordRef: "u1" });
   db.settings.sso = { ...(db.settings.sso as object), issuer: "https://old.acme.test" };
   await assert.rejects(save({ ...okta, clientSecret: "" }), /Cannot change the SSO issuer while accounts are linked/);

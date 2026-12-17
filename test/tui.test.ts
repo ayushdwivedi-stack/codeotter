@@ -18,7 +18,6 @@ test('workspace TUI', async (ctx) => {
 
 const root = process.cwd();
 const temp = mkdtempSync(join(tmpdir(), 'codeotter-tui-'));
-// Reviews import core/server.ts: keep storage and settings in the throwaway home, never the live installation.
 process.env.CODEOTTER_HOME = temp; process.env.CODEOTTER_UPDATE_CHECK = '0'; process.env.PB_URL = '';
 const gateIds = ['title', 'description', 'security', 'complexity', 'tests', 'docs', 'scope', 'guidelines'];
 const fixture = {
@@ -80,14 +79,12 @@ try {
   assert.throws(() => normalizeReview({ ...fixture, gates: [{ id: 'title', pass: 'false' }] }, gateIds.map(id => ({ id }))), /gate/);
   assert.equal(text('\x1b]52;c;ZXZpbA==\x07safe\x1b[31m'), 'safe');
 
-  // Exercise actual Blessed widgets and keyboard routing against an in-memory terminal.
   const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
   const output = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 30 }); output.on('data', () => {});
   const term = blessed.screen({ input, output, terminal: 'xterm', smartCSR: true, ignoreLocked: ['C-c'] });
   screen = term;
   const tui = startTui({ local: true }, { screen: term, workspace });
   const press = (name: string) => term.program.emit('keypress', name.length === 1 ? name : undefined, { name, full: name });
-  // @types/blessed types the no-argument screenshot() as void; it returns the SGR text.
   const screenshot = () => term.screenshot() as unknown as string;
   assert.match(screenshot(), /CodeOtter/);
   press('s'); assert.match(screenshot(), /Staged changes/); press('escape');

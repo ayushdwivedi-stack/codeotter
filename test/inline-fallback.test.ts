@@ -1,7 +1,4 @@
-// GitHub inline suggestions: GitHub rejects a whole review when any one comment can't be placed (a line outside the
-// diff), so a rejected batch is retried one comment per review and only the comments still rejected become a PR comment.
-// A rate limit or any other non-422 error stops the fan-out. gh is stubbed at spawn: it rejects any review carrying a
-// comment on bad.js with a 422, and one on limit.js with GitHub's secondary rate limit.
+// GitHub inline suggestions and their fallback.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -52,7 +49,6 @@ test("inline suggestions fall back per comment, not per review", async (ctx) => 
   const prComments = () => calls.filter((a) => a[0] === "pr" && a[1] === "comment");
   const reset = () => { calls.length = 0; warnings.length = 0; };
 
-  // Every comment placeable: one review, nothing else.
   reset();
   let res = await post(["a.js", "b.js"]);
   assert.equal(res.mode, "inline_review");
@@ -61,8 +57,6 @@ test("inline suggestions fall back per comment, not per review", async (ctx) => 
   assert.equal(prComments().length, 0);
   ctx.diagnostic("a placeable batch is one review");
 
-  // One comment GitHub can't place: the batch fails (pinned, then unpinned), each comment is posted once on its own, and
-  // only the rejected one goes into the PR comment.
   reset();
   res = await post(["a.js", "bad.js", "b.js"]);
   assert.equal(res.mode, "mixed");
@@ -79,7 +73,6 @@ test("inline suggestions fall back per comment, not per review", async (ctx) => 
   assert.ok(warnings.some((w) => w.includes("Line could not be resolved") && w.includes("bad.js:11")), "GitHub's error is logged");
   ctx.diagnostic("a rejected batch is retried per comment; only rejected comments fall back");
 
-  // Nothing placeable: every finding in one PR comment.
   reset();
   res = await post(["bad.js"]);
   assert.equal(res.mode, "pr_comment_fallback");
@@ -87,7 +80,6 @@ test("inline suggestions fall back per comment, not per review", async (ctx) => 
   assert.equal(prComments().length, 1);
   ctx.diagnostic("a lone rejected comment falls back after the pinned and unpinned tries");
 
-  // A rate limit on the batch: no unpinned retry, no per-comment fan-out, one PR comment with every finding.
   reset();
   res = await post(["a.js", "limit.js", "b.js"]);
   assert.equal(res.mode, "pr_comment_fallback");
@@ -95,7 +87,6 @@ test("inline suggestions fall back per comment, not per review", async (ctx) => 
   assert.equal(prComments().length, 1, "at most one write after the failure");
   ctx.diagnostic("a rate-limited batch is not fanned out");
 
-  // A rate limit during the fan-out stops it: that comment and the rest go into the PR comment.
   reset();
   res = await post(["a.js", "bad.js", "limit.js", "b.js"]);
   assert.equal(res.mode, "mixed");

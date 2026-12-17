@@ -1,6 +1,4 @@
-// The GitLab adapter (core/forges.ts): nested-group project ids, merge request and diff reads, inline suggestions,
-// commit statuses, the Developer trust check, and its webhooks through the real queue blocks (secret token in constant
-// time, delivery de-duplication, routing). fetch is stubbed; nothing leaves the machine.
+// The GitLab adapter.
 import assert from "node:assert/strict";
 import { createHmac, timingSafeEqual, randomBytes } from "node:crypto";
 import { test } from "node:test";
@@ -34,7 +32,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
   const P = `${ORIGIN}/api/v4/projects/acme%2Fplatform%2Fapi`;
   const head = "b".repeat(40);
   try {
-    // repository listing: nested groups kept whole, anything else dropped
     {
       reset([["GET", `${ORIGIN}/api/v4/projects?membership=true&min_access_level=30`, () => [
         { path_with_namespace: "acme/platform/api" }, { path_with_namespace: "acme/web" }, { path_with_namespace: "acme/a/b/c/deep" },
@@ -49,7 +46,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("listRepos: nested groups, membership with Developer access, Bearer token, no redirects");
     }
 
-    // URLs, ids and parsing
     {
       assert.equal(gl.prUrl(REPO, 7), `${ORIGIN}/acme/platform/api/-/merge_requests/7`);
       assert.equal(gl.issueUrl(REPO, 3), `${ORIGIN}/acme/platform/api/-/issues/3`);
@@ -63,7 +59,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("merge request and issue URLs, URL parsing for nested groups");
     }
 
-    // a merge request: project path URL-encoded as one :id, diffs to unified text, commits oldest first, fork head
     {
       reset([
         ["GET", `${P}/merge_requests/7/diffs`, () => [
@@ -87,16 +82,13 @@ test("GitLab adapter and webhooks", async (ctx) => {
       const diff = await gl.diff(REPO, 7);
       assert.match(diff, /^diff --git a\/src\/a.ts b\/src\/a.ts\n--- a\/src\/a.ts\n\+\+\+ b\/src\/a.ts\n@@ -1,2 \+1,3 @@/);
       assert.match(diff, /diff --git a\/new.md b\/new.md\nnew file mode 100644\n--- \/dev\/null\n\+\+\+ b\/new.md\n@@ -0,0 \+1 @@\n\+hi/);
-      // a head the commit list does not have yet: retry later rather than review a half-updated MR
       routes.unshift(["GET", `${P}/merge_requests/7/commits`, () => [{ id: "c".repeat(40) }]]);
       await assert.rejects(gl.pr(REPO, 7), /updating this merge request/);
-      // GitLab before 15.7 has no /diffs: the older /changes answers
       reset([["GET", `${P}/merge_requests/8/changes`, () => ({ changes: [{ old_path: "x", new_path: "x", diff: "@@ -1 +1 @@\n-a\n+b\n" }] })]]);
       assert.match(await gl.diff(REPO, 8), /^diff --git a\/x b\/x\n--- a\/x\n\+\+\+ b\/x\n@@ -1 \+1 @@\n-a\n\+b$/);
       ctx.diagnostic("merge request read, unified diff from /diffs and /changes, fork head, mid-push refusal");
     }
 
-    // repository files (AGENTS.md / CLAUDE.md), nested paths encoded, 404 is null
     {
       reset([
         ["GET", `${P}/repository/files/AGENTS.md/raw?ref=${head}`, () => new Response("# rules")],
@@ -110,7 +102,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("repository files API: guides by ref, default branch, 404 is null, no traversal");
     }
 
-    // inline suggestions: one discussion per finding against the MR's diff refs; GitLab's multi-line suggestion syntax
     {
       const refs = { base_sha: "1".repeat(40), start_sha: "2".repeat(40), head_sha: head };
       reset([
@@ -127,14 +118,12 @@ test("GitLab adapter and webhooks", async (ctx) => {
       assert.match(String(posts[0].body?.body), /```suggestion:-2\+0\nx\ny\nz\n```/);
       assert.match(String(posts[1].body?.body), /```suggestion:-0\+0\nq/);
       assert.ok(gl.multiLineSuggestions);
-      // anything but a rejected line (auth, server down) stops before more writes
       reset([["GET", `${P}/merge_requests/7`, () => ({ iid: 7, diff_refs: refs })], ["POST", `${P}/merge_requests/7/discussions`, () => new Response("", { status: 401 })]]);
       await assert.rejects(gl.inline(REPO, 7, [one, two]), /401/);
       assert.equal(sent.filter((s) => s.method === "POST").length, 1);
       ctx.diagnostic("inline discussions with base/start/head SHAs, suggestion:-N+0, 400 falls back, 401 throws");
     }
 
-    // commit status and MR notes (the marker upsert)
     {
       reset([
         ["POST", `${P}/statuses/${head}`, () => ({ id: 1 })],
@@ -159,7 +148,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("commit status mapping, notes listed, edited and created");
     }
 
-    // trust: Developer (30) or higher, through any membership; anything else is not trusted
     {
       const c = (id: number | string): ForgeComment => ({ id: 1, body: "/review", created_at: "", prNumber: 7, user: { id, login: "dev" } });
       reset([
@@ -179,7 +167,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("trusted(): Developer or higher and active; Reporter, non-members, blocked and unreadable are not");
     }
 
-    // hooks: registered once per project with the secret as its token
     {
       const hooks: { id: number; url: string }[] = [];
       reset([
@@ -196,7 +183,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("project hook added once with merge request and note events, removed by URL");
     }
 
-    // diff discussions: CodeOtter's fixed ones resolved (answered when the token may not resolve), threads read and replied in
     {
       const ours = "<!-- codeotter:suggestion:src/a.ts:12 -->\n**Null check**";
       const pos = { new_path: "src/a.ts", old_path: "src/a.ts", new_line: 12, old_line: null };
@@ -232,7 +218,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("resolveInline resolves CodeOtter's open diff discussions; reviewThreads / replyInThread use discussions");
     }
 
-    // a redirect is refused with the token attached
     {
       reset([["GET", `${P}/merge_requests/9`, () => new Response(null, { status: 302, headers: { location: "https://evil.example/x" } })]]);
       await assert.rejects(gl.api(`projects/${encodeURIComponent("acme/platform/api")}/merge_requests/9`), /302/);
@@ -241,7 +226,6 @@ test("GitLab adapter and webhooks", async (ctx) => {
       ctx.diagnostic("redirects and paths outside /projects and /user are refused");
     }
 
-    // webhooks through the real queue blocks
     {
       const block = serverBlocks("pr-events", "webhooks", "forwarder", "forge-hooks");
       const settings = new Map<string, unknown>([["review", { auto: true, commands: true }], ["triage", { auto: false }], ["githubApp", {}], ["gitlabWebhook", { secret: "gl-secret" }]]);
@@ -306,8 +290,8 @@ test("GitLab adapter and webhooks", async (ctx) => {
 
       const note = (id: number, userId: number, extra: Record<string, unknown> = {}) => ({ object_kind: "note", project, user: { id: userId, username: "dev" }, merge_request: { iid: 7 }, object_attributes: { id, note: "/review", noteable_type: "MergeRequest", author_id: userId, created_at: "2026-11-20 10:00:00 UTC", ...extra } });
       await deliver("Note Hook", note(501, 42), "gl-secret", "n1");
-      await deliver("Note Hook", note(501, 42), "gl-secret", "n2"); // the same comment again
-      await deliver("Note Hook", note(502, 43), "gl-secret"); // not trusted
+      await deliver("Note Hook", note(501, 42), "gl-secret", "n2");
+      await deliver("Note Hook", note(502, 43), "gl-secret");
       await deliver("Note Hook", note(503, 42, { system: true }), "gl-secret");
       await deliver("Note Hook", note(504, 42, { noteable_type: "Issue" }), "gl-secret");
       await settle();

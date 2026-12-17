@@ -10,7 +10,6 @@ import { test } from 'node:test';
 
 test('CLI: help, version, MCP, installation isolation', async (ctx) => {
 
-// Never read or write the real ~/.codeotter/connection.json.
 const connTemp = mkdtempSync(join(tmpdir(), 'codeotter-conn-'));
 process.env.CODEOTTER_CONNECTION_FILE = join(connTemp, 'connection.json');
 delete process.env.CODEOTTER_URL;
@@ -53,12 +52,8 @@ try {
   const result = execFileSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: temp, env, encoding: 'utf8', timeout: 10000 });
   assert.equal(result.trim(), 'selected', 'Explicit installation ignores the working directory env');
 
-  // Argument validation: bad flags and unknown commands exit 2 before any git or model work runs.
-  // `temp` is not a git repository, so a review that slipped past validation would fail with exit 1, not 2.
   const spawn = (args: string[], input = '') => spawnSync(process.execPath, [cli, ...args], { cwd: temp, env, encoding: 'utf8', input, timeout: 10000 });
 
-  // Colour follows FORCE_COLOR like Node's own: on even when stdout is a pipe (CI logs), off for 0.
-  // `review --diff` on an empty file prints the coloured "No changes detected" line and exits 0.
   const emptyDiff = join(temp, 'empty.diff');
   writeFileSync(emptyDiff, '');
   const colourRun = (forceColor: string) => spawnSync(process.execPath, [cli, 'review', '--diff', emptyDiff], { cwd: temp, env: { ...env, FORCE_COLOR: forceColor }, encoding: 'utf8', timeout: 10000 });
@@ -70,7 +65,6 @@ try {
   assert.equal(disabled.status, 0, disabled.stderr);
   assert.match(disabled.stdout, /No changes detected/);
   assert.doesNotMatch(disabled.stdout, /\x1b\[/, 'FORCE_COLOR=0 turns colour off');
-  // `node --test` sets FORCE_COLOR=1 for each test file when its own output is coloured, so leave the inherited value out here.
   const plainEnv: NodeJS.ProcessEnv = { ...env };
   delete plainEnv.FORCE_COLOR;
   const notForced = spawnSync(process.execPath, [cli, 'review', '--diff', emptyDiff], { cwd: temp, env: plainEnv, encoding: 'utf8', timeout: 10000 });
@@ -81,7 +75,6 @@ try {
   const notNumber = spawn(['--min-score', 'abc']);
   assert.equal(notNumber.status, 2, '--min-score abc exits 2');
   assert.match(notNumber.stderr, /--min-score/);
-  // A flag given twice uses its last value, and that value is the one checked (#188).
   const lastInvalid = spawn(['review', '--diff', emptyDiff, '--min-score', '50', '--min-score', '500']);
   assert.equal(lastInvalid.status, 2, 'the last --min-score is the one used and checked');
   assert.match(lastInvalid.stderr, /got "500"/);
@@ -104,9 +97,6 @@ try {
   const flagAsValue = spawn(['--base', '--json']);
   assert.equal(flagAsValue.status, 2, 'a flag where a value belongs exits 2');
   assert.match(flagAsValue.stderr, /Missing value for --base/);
-  // An empty value is a usage error for --base, --diff and --min-score: it used to read as "not
-  // given" (or as a zero score), so `ci --base "$BASE"` with an unset BASE in CI reviewed the
-  // clean working tree and passed the gate without reviewing the branch.
   const equalsBase = spawn(['ci', '--base=']);
   assert.equal(equalsBase.status, 2, '--base= exits 2');
   assert.equal(equalsBase.stderr.trim(), 'Missing value for --base');
@@ -119,11 +109,9 @@ try {
   const equalsMinScore = spawn(['ci', '--min-score=', '--diff', emptyDiff]);
   assert.equal(equalsMinScore.status, 2, '--min-score= exits 2');
   assert.equal(equalsMinScore.stderr.trim(), 'Missing value for --min-score');
-  // Whitespace counts as empty too: Number(" ") is 0, which used to let every score pass the gate.
   const spaceMinScore = spawn(['ci', '--min-score', ' ', '--diff', emptyDiff]);
   assert.equal(spaceMinScore.status, 2, '--min-score " " exits 2');
   assert.equal(spaceMinScore.stderr.trim(), 'Missing value for --min-score');
-  // Other value flags keep treating "" as "not given": `--model "$MODEL"` must still work.
   const emptyModel = spawn(['review', '--model', '', '--diff', emptyDiff]);
   assert.equal(emptyModel.status, 0, 'an empty --model still means "not given"');
   const unknown = spawn(['frobnicate']);
@@ -206,7 +194,6 @@ try {
   assert.match(eqBool.stderr, /Unknown option: --json=true/);
   ctx.diagnostic('CLI argument validation: missing/invalid flag values and unknown commands exit 2.');
 
-  // `--json` is for scripts, so an empty diff is still one parseable JSON document and not the human line.
   for (const command of ['review', 'ci']) {
     const emptyJson = spawn([command, '--json', '--diff', emptyDiff]);
     assert.equal(emptyJson.status, 0, `${command} --json on an empty diff exits 0: ${emptyJson.stderr}`);
@@ -217,7 +204,6 @@ try {
   assert.match(emptyText.stdout, /No changes detected in diff/, 'without --json the human line is unchanged');
   ctx.diagnostic('review/ci --json answer an empty diff with a JSON object; the text line is unchanged.');
 
-  // MCP server hardening: malformed requests get JSON-RPC errors and the process keeps answering.
   const hostile = [
     'null',
     JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'codeotter_review_diff' } }),
@@ -240,8 +226,6 @@ try {
   assert.deepEqual(hostileResponses[3].result.tools.map((tool: { name: string }) => tool.name), EXPECTED_LOCAL_TOOLS, 'the server still answers after bad requests');
   ctx.diagnostic('MCP server survives a null line and tools/call without arguments, answering with JSON-RPC errors.');
 
-  // MCP clients pass env straight through from a manifest. Claude Code hands an unset `${NAME}` (no default) to the
-  // server as that literal text. Empty and placeholder values mean "not configured": local mode, nothing sent upstream.
   const listTools = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n';
   const notConfigured: Record<string, NodeJS.ProcessEnv> = {
     'empty values': { CODEOTTER_URL: '', CODEOTTER_ORG: '', CODEOTTER_TOKEN: '' },
@@ -253,8 +237,6 @@ try {
     assert.deepEqual(JSON.parse(local.stdout.trim()).result.tools.map((tool: { name: string }) => tool.name), EXPECTED_LOCAL_TOOLS, `${label} select the local tools`);
   }
 
-  // With a real server URL, a placeholder org and token are dropped and real ones are still sent. The child runs
-  // asynchronously because spawnSync would block this process while it is the one answering.
   const requests: { url: string; authorization: string | undefined }[] = [];
   const remote = createServer((req, res) => {
     requests.push({ url: req.url ?? '', authorization: req.headers.authorization });
@@ -298,7 +280,6 @@ ctx.diagnostic('CLI smoke tests passed: help, version, headless MCP and installa
 test('CLI review names the source of each diff in its progress line and title', async () => {
   const temp = mkdtempSync(join(tmpdir(), 'codeotter-diff-label-'));
   const cliPath = fileURLToPath(new URL('../tui/codeotter.ts', import.meta.url));
-  // A stub model server records each request (the review title is in the prompt) and refuses the call.
   const requests: string[] = [];
   const stub = createServer((req, res) => {
     let body = '';
@@ -326,7 +307,6 @@ test('CLI review names the source of each diff in its progress line and title', 
     mkdirSync(repo);
     const git = (args: string[]) => execFileSync('git', ['-c', 'user.name=codeotter-test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, stdio: 'ignore' });
     git(['init', '-q']);
-    // Commit 1, commit 2 (the --base range is HEAD~1...HEAD), then a staged change on top for --staged.
     writeFileSync(join(repo, 'a.ts'), 'const a = 1;\n');
     git(['add', 'a.ts']);
     git(['commit', '-q', '-m', 'init']);
@@ -338,7 +318,6 @@ test('CLI review names the source of each diff in its progress line and title', 
     const diffText = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n';
     const oneDiff = join(temp, 'one.diff');
     writeFileSync(oneDiff, diffText);
-    // --staged and --base run while the change is staged; then unstage it for the plain working-tree run.
     const cases = [
       { name: '--diff', args: ['--diff', oneDiff], cwd: temp, progress: `changes from ${oneDiff}`, title: `Workspace Changes (from ${oneDiff})` },
       { name: '--diff -', args: ['--diff', '-'], cwd: temp, input: diffText, progress: 'changes from standard input', title: 'Workspace Changes (from standard input)' },

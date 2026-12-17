@@ -1,6 +1,4 @@
-// Outbound limits (core/outbound.ts): the circuit breaker opens after consecutive service failures and half-opens after
-// the cool-down, client errors keep it closed, a caller's cancel does not count, Retry-After and rate-limit headers pause
-// the key, spacing holds starts apart, and limits resolve by key, then family. fetch is stubbed.
+// Outbound limits and the circuit breaker.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
