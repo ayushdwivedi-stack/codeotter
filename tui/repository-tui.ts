@@ -181,7 +181,6 @@ export async function startRepositoryTui(_flags: object = {}, { screen: provided
       board = data;
       rows = repositoryRows(board, nextRepo);
       showRows(true);
-      // The catalog spans owners; review data and calculation stay scoped to this repository.
       void calculate(controller, rows.filter(row => !reviewComplete(row.record)));
     } catch (error) {
       if (current(controller)) { status = "Could not read repository · g Retry"; setDetails((error as Error).message); render(); }
@@ -322,7 +321,6 @@ export async function startRepositoryTui(_flags: object = {}, { screen: provided
       render();
     },
   };
-  // While the MCP dialog is open its keys are its own.
   let dialogOpen = false;
   for (const [key, action] of Object.entries(bindings)) screen.key(key, () => { if (!dialogOpen) action(); });
   detail.key(["pageup", "pagedown"], (_, key) => { detail.scroll((key.name === "pageup" ? -1 : 1) * Math.max(1, Number(detail.height) - 3)); render(); });

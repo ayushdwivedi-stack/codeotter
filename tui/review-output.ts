@@ -1,4 +1,4 @@
-// Keep model fields and terminal control sequences out of the renderer.
+// Cleans model output for the terminal.
 import { stripVTControlCharacters } from "node:util";
 
 export const SEVERITIES = ["critical", "warning", "suggestion", "note"] as const;
@@ -15,7 +15,6 @@ export type NormalizedReview = {
 };
 
 export const isSeverity = (value: unknown): value is Severity => (SEVERITIES as readonly unknown[]).includes(value);
-// Property of an untrusted value, undefined unless the value is an object.
 const field = (value: unknown, key: string): unknown =>
   value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 

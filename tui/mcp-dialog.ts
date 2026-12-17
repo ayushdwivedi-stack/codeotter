@@ -1,5 +1,4 @@
-// The TUI's MCP connection dialog: show, test, connect, disconnect and copy the client command. Same connection file
-// as `codeotter connect` (tui/mcp-connection.ts).
+// The MCP connection dialog.
 import blessed from "blessed";
 import type { Widgets } from "blessed";
 import { panelStyle } from "./tui-theme.ts";
@@ -8,9 +7,7 @@ import { clearConnection, clientCommands, maskToken, probeConnection, readConnec
 import type { McpConnection, ProbeResult } from "./mcp-connection.ts";
 
 export type McpDialogOptions = {
-  // status line updates ("Connected to …", "Could not connect: …")
   onStatus: (status: string) => void;
-  // called once when the dialog closes, to give focus back
   onClose: () => void;
   copy?: (value: string) => Promise<unknown>;
   probe?: (conn: McpConnection) => Promise<ProbeResult>;
@@ -21,7 +18,6 @@ export function openMcpDialog(screen: Widgets.Screen, { onStatus, onClose, copy,
   const close = () => { modal?.destroy(); modal = null; };
   const done = () => { close(); onClose(); screen.render(); };
 
-  // One line of input; `secret` hides what is typed. Resolves null on Esc.
   function ask(label: string, initial: string, secret = false): Promise<string | null> {
     close();
     return new Promise((resolve) => {

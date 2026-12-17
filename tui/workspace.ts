@@ -6,7 +6,6 @@ import type { DiffFile, DiffOptions, LocalReview, ModelConfig, ModelFlags, Revie
 
 export type ToolKind = keyof typeof TOOLS;
 export type WorkspaceKind = "review" | ToolKind;
-// Session settings: the CLI flags plus anything changed in the TUI. `paths` limits the diff to those files.
 export type WorkspaceOptions = ModelFlags & Omit<DiffOptions, "files"> & { diffFile?: string | null; title?: string; body?: string; paths?: readonly string[] | null };
 export type WorkspaceSnapshot = { diff: string; files: DiffFile[]; source: string };
 export type WorkspaceEntry = { source: string; createdAt: string; model: string; question: string }
@@ -40,7 +39,6 @@ export function createWorkspace(flags: WorkspaceOptions = {}, dependencies: Work
   }
   async function run(kind: WorkspaceKind, question = "", signal?: AbortSignal): Promise<WorkspaceEntry> {
     if (kind !== "review" && !Object.hasOwn(TOOLS, kind)) throw new Error("Unknown tool");
-    // Capture both source and configuration before starting async work.
     const current = refresh();
     if (!current.diff.trim()) throw new Error("No changes in this source. Choose staged changes or a base branch.");
     const config = resolveModelConfig(options);

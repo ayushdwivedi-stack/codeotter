@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import type { Writable } from "node:stream";
 
-// The part of a Blessed program used for the OSC 52 fallback.
 export type ClipboardProgram = { flush(): void; output: Pick<Writable, "write"> };
 
 function pipeTo(command: string, args: string[], content: string) {
@@ -26,7 +25,6 @@ export async function copyText(content: string, program: ClipboardProgram): Prom
   for (const [command, args] of [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]] satisfies [string, string[]][]) {
     try { await pipeTo(command, args, content); return "Copied"; } catch {}
   }
-  // Remote/sandbox terminals can forward clipboard writes through OSC 52.
   program.flush();
   program.output.write(`\x1b]52;c;${Buffer.from(content, "utf8").toString("base64")}\x07`);
   return "Sent to terminal clipboard";

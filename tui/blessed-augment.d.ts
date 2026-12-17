@@ -1,4 +1,4 @@
-// Blessed internals the TUI relies on that @types/blessed does not declare.
+// Blessed internals missing from its type package.
 import "blessed";
 
 declare module "blessed" {
@@ -12,7 +12,6 @@ declare module "blessed" {
     _write(data: string | Buffer): unknown;
   }
 
-  // Blessed also takes 256-color indices and functions of the styled element (or its label/item) as colors.
   export type ThemeColor = string | number | ((element: { parent: { focused: boolean } }) => string | number);
   export interface ThemeStyle {
     fg?: ThemeColor;
@@ -30,7 +29,6 @@ declare module "blessed" {
       parseTags: boolean;
       wrap: boolean;
       readonly focused: boolean;
-      // Wrapped content lines; rtof maps each line back to its unwrapped source line.
       _clines?: string[] & { rtof?: number[] };
     }
     interface ListElement {

@@ -8,7 +8,6 @@ import ansiRegex from "ansi-regex";
 import { stripVTControlCharacters } from "node:util";
 
 export function fitDiffOutput(output: string, width: number): string {
-  // Blessed understands SGR colors, but not cursor/erase commands from Delta.
   const colored = output.replace(ansiRegex(), sequence => /^\x1b\[[\d;]*m$/.test(sequence) ? sequence : "");
   const wrap = (value: string, columns: number) => wrapAnsi(value, Math.max(1, columns), { hard: true, wordWrap: false, trim: false });
   return colored.split("\n").map(line => {
@@ -33,7 +32,6 @@ export function renderDiff(diff: string, width: number, signal?: AbortSignal): P
       resolve(fitDiffOutput(stdout, width));
     });
     child.stdin?.on("error", () => {});
-    // Repository contents never supply terminal control sequences to the renderer.
     child.stdin?.end(text(diff));
   });
 }

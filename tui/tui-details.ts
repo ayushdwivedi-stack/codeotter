@@ -17,7 +17,6 @@ export async function openPrLink(value: string): Promise<void> {
 
 export function formatDetailText(content: unknown): string {
   return text(content).split("\n").map((line, index) => {
-    // Escape model-provided braces before adding our own display markup.
     const safe = blessed.helpers.escape(line);
     if (index === 1 && /^https?:\/\/\S+$/.test(line)) return `{${PRIMARY}-fg}{underline}${safe}{/underline}{/${PRIMARY}-fg}`;
     if (index === 0 || /^Verdict  |^\d+\. \[|^[ │]*[├└]─ |^   Suggestion$/.test(line)) return `{bold}${safe}{/bold}`;

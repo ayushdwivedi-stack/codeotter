@@ -8,7 +8,6 @@ type FaviconAsset = { width: number; height: number; rgba: string };
 const asset: FaviconAsset = JSON.parse(readFileSync(new URL("./assets/favicon.json", import.meta.url), "utf8"));
 const pixels = inflateSync(Buffer.from(asset.rgba, "base64"));
 
-// SIXEL stores six vertical pixels per character, with separate palette planes.
 export function faviconSixel(size: number): string {
   size = Math.max(12, Math.min(128, Math.floor(size)));
   const palette = new Map<string, number>();
@@ -37,7 +36,6 @@ export function faviconSixel(size: number): string {
   return output + "\x1b\\";
 }
 
-// Query capabilities and cell pixels; do not send image escapes to unsupported terminals.
 export function attachTerminalIcon(screen: Widgets.Screen, fallback: Pick<Widgets.BlessedElement, "hide" | "show">): void {
   const output: Writable & { isTTY?: boolean } = screen.program.output;
   if (process.env.CODEOTTER_IMAGE === "off" || !output.isTTY) return;
@@ -49,7 +47,6 @@ export function attachTerminalIcon(screen: Widgets.Screen, fallback: Pick<Widget
   let destroyed = false;
   function draw() {
     if (!encoded || destroyed || Number(screen.width) < 20 || Number(screen.height) < 8) return;
-    // Don't cover a modal whose bounds intersect the reserved icon rectangle.
     const widgets: { hidden?: boolean; lpos?: Widgets.PositionCoords; type: string }[] = screen.children;
     if (widgets.some(widget => !widget.hidden && widget.lpos && widget.lpos.xi < 8 && widget.lpos.yi < 3 && widget.lpos.yl > 0 && widget.type !== "box")) return;
     screen.program.flush();

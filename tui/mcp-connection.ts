@@ -1,6 +1,4 @@
-// The saved MCP connection of the CLI and TUI: a remote CodeOtter server, an MCP access token (Settings / MCP
-// connections in the web app) and an optional organization. `codeotter mcp` proxies stdio to it when one is saved.
-// Stored per user in ~/.codeotter/connection.json (CODEOTTER_CONNECTION_FILE overrides it), readable by the user only.
+// The saved MCP connection.
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +10,6 @@ export const connectionFile = () => process.env.CODEOTTER_CONNECTION_FILE || joi
 const ORG_RE = /^[\w.~-]+$/;
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 
-// A server address as the /mcp endpoint (an address that already ends in /mcp is kept), with ?org= when set.
 export function mcpEndpoint(rawUrl: string, org: string | null = null): string {
   let u: URL;
   try {
@@ -29,7 +26,6 @@ export function mcpEndpoint(rawUrl: string, org: string | null = null): string {
   return u.toString();
 }
 
-// The server address without /mcp or a query, as saved.
 export function serverUrl(rawUrl: string): string {
   const u = new URL(mcpEndpoint(rawUrl));
   u.pathname = u.pathname.replace(/\/mcp$/, "") || "/";
@@ -62,15 +58,11 @@ export function clearConnection(): boolean {
   return true;
 }
 
-// MCP clients pass env through from a manifest, so a variable the user never set can arrive empty or as the literal
-// "${NAME}" (Claude Code does this for `${NAME}` without a default). Both mean "not configured".
 export function mcpEnv(name: string): string {
   const value = (process.env[name] || "").trim();
   return value.startsWith("${") && value.endsWith("}") ? "" : value;
 }
 
-// The remote a stdio `codeotter mcp` proxies to: --url / CODEOTTER_URL first, else the saved connection.
-// CODEOTTER_TOKEN and CODEOTTER_ORG override the saved token and organization.
 export function remoteTarget(flags: { url?: string | null; org?: string | null } = {}): { endpoint: string; token: string } | null {
   const saved = readConnection();
   const url = (flags.url || mcpEnv("CODEOTTER_URL")).trim() || saved?.url || "";
@@ -96,7 +88,6 @@ async function rpc(endpoint: string, token: string, id: number, method: string, 
   return data.result;
 }
 
-// Connects as an MCP client would: initialize, then tools/list. Throws with the server's reason on failure.
 export async function probeConnection(conn: McpConnection, signal?: AbortSignal): Promise<ProbeResult> {
   const endpoint = mcpEndpoint(conn.url, conn.org || null);
   const init = await rpc(endpoint, conn.token, 1, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "codeotter-cli", version: "1" } }, signal);
@@ -107,7 +98,6 @@ export async function probeConnection(conn: McpConnection, signal?: AbortSignal)
 
 export const maskToken = (token: string) => (token ? `${token.slice(0, 4)}…${token.slice(-4)}` : "none");
 
-// Commands that register the stdio proxy with MCP clients: the token stays in the connection file, not the client config.
 export const clientCommands = () => [
   "claude mcp add codeotter -- codeotter mcp",
   "codex mcp add codeotter -- codeotter mcp",

@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// 🦦 CodeOtter CLI — Autonomous Dual-Engine AI Code Review, Scoring Gauges & Pre-Merge Gate Enforcement.
-// Reviews run through core/server.ts (same engines and rules as the web app). Blessed is lazy-loaded only for the TUI.
-
+// The CodeOtter command line.
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -15,14 +13,12 @@ import { isTestFile } from "../core/test-files.ts";
 export type DiffFile = { path: string; additions: number; deletions: number };
 export type DiffOptions = { staged?: boolean; base?: string | null; files?: readonly string[] | null };
 export type ModelFlags = { provider?: string | null; model?: string | null; baseUrl?: string | null; key?: string | null };
-// keyEnv: the variable this provider's key is read from, so core can name it when the key is missing. None for ollama and custom.
 export type ModelConfig = { provider: string; baseUrl: string; apiKey: string; model: string; keyEnv?: string };
 export type ReviewOptions = ModelFlags & { files?: DiffFile[]; title?: string; body?: string; guide?: string | null; signal?: AbortSignal | null };
 export type OutsideCaller = { file: string; line: string; symbol: string; code: string };
 export type OutsideImpact = { outsideCallers: number; uniqueFiles: number; callers: OutsideCaller[] };
 export type ReviewGateResult = { id: string; label: string; pass: boolean; explanation: string };
 export type ReviewFindingResult = { file: string; line: number | null; severity: string; title: string; detail: string; suggestion: string };
-// runReview's result: core/server.ts reviewDiff() plus the local outside-caller scan.
 export type LocalReview = {
   title: string;
   summary: string;
@@ -36,7 +32,6 @@ export type LocalReview = {
 };
 type ErrorLike = { message?: string; cause?: { code?: unknown }; stderr?: unknown };
 
-// An explicit installation must not inherit another checkout's .env credentials.
 const envFiles = process.env.CODEOTTER_HOME
   ? [join(process.env.CODEOTTER_HOME, ".env")]
   : [join(process.cwd(), ".env"), join(import.meta.dirname, "..", ".env")];
@@ -48,10 +43,6 @@ for (const envFile of envFiles) {
 
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version;
 
-// --- ANSI Colors & Formatting Helpers ---
-// Node's own rule: FORCE_COLOR=1, 2, 3, true or an empty value turns colour on even when the
-// output is not a terminal (CI logs) and even when NO_COLOR is set; any other value turns it off.
-// Without FORCE_COLOR, colour needs a terminal and no NO_COLOR.
 function colorEnabled(): boolean {
   const forced = process.env.FORCE_COLOR;
   if (forced !== undefined) return ["1", "2", "3", "true", ""].includes(forced);
@@ -118,7 +109,6 @@ const HOTSPOTS: [string, RegExp][] = [
   ["lockfile", /package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|Gemfile\.lock/i],
 ];
 
-// --- Git & Diff Utilities ---
 function isGitRepo() {
   try {
     execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { stdio: "ignore" });
@@ -150,7 +140,6 @@ function getLocalGuidelines(repoRoot = getRepoRoot()) {
   return guides.length ? guides.join("\n\n") : null;
 }
 
-// `paths` limits the diff to those files (`git diff ... -- <paths>`); `options.files` is accepted as well.
 function getGitDiff(options: DiffOptions = {}, paths: readonly string[] | null | undefined = options.files): string {
   const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
   if (options.staged) {
@@ -166,8 +155,6 @@ function getGitDiff(options: DiffOptions = {}, paths: readonly string[] | null |
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 10 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
-// git quotes a path in `diff --git` when it holds a non-ASCII byte, `"`, `\` or a control character,
-// and writes the bytes as `\` plus three octal digits (`core.quotePath`, on by default).
 function gitPath(raw: string): string {
   if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
   const body = raw.slice(1, -1);
@@ -257,7 +244,6 @@ function computeBlastRadius(files: DiffFile[], outsideCallers = 0, outsideFiles 
   };
 }
 
-// Smart Context: Extract exported symbols and trace callers outside diff
 function extractSymbolsFromDiff(diffText: string): string[] {
   const symbols = new Set<string>();
   const exportPattern = /(?:export\s+(?:async\s+)?function\s+([a-zA-Z0-9_$]+)|export\s+(?:const|let|var)\s+([a-zA-Z0-9_$]+)|export\s+class\s+([a-zA-Z0-9_$]+)|export\s+type\s+([a-zA-Z0-9_$]+)|export\s+interface\s+([a-zA-Z0-9_$]+)|def\s+([a-zA-Z0-9_]+)|class\s+([a-zA-Z0-9_]+)|func\s+(?:\([^\)]+\)\s+)?([a-zA-Z0-9_]+))/g;
@@ -296,7 +282,6 @@ function findOutsideImpact(symbols: string[], modifiedFiles: DiffFile[], repoRoo
   return { outsideCallers: callers.length, uniqueFiles, callers };
 }
 
-// --- LLM Model & Provider Dispatcher ---
 function resolveProvider(flags: ModelFlags = {}): string {
   if (flags.provider) return flags.provider;
   if (flags.model?.includes("claude") || process.env.ANTHROPIC_API_KEY) return "anthropic";
@@ -309,8 +294,6 @@ function resolveProvider(flags: ModelFlags = {}): string {
   return "ollama";
 }
 
-// Accepted --provider names. `custom` is the "Custom OpenAI-compatible" provider:
-// it goes through resolveModelConfig's `default:` branch together with --base-url.
 const KNOWN_PROVIDERS = [
   "anthropic",
   "openai",
@@ -323,16 +306,12 @@ const KNOWN_PROVIDERS = [
   "custom",
 ];
 
-// OLLAMA_HOST in Ollama's own format: host[:port] with or without a scheme, no /v1 (Ollama's default port is 11434; a scheme with no port is 80/443).
-// The CLI talks to Ollama's OpenAI-compatible route, so this returns the base URL ending in /v1. 0.0.0.0 is a bind address: reach it as 127.0.0.1.
-// A value that is not a URL comes back as given, and fetch names it in its own error.
 function ollamaBaseUrl(value: string | undefined): string {
   const raw = (value || "").trim();
   if (!raw) return "http://localhost:11434/v1";
   const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
   try {
     const url = new URL(scheme ? raw : `http://${raw}`);
-    // URL drops a default port ("host:80" reads as no port), so ask the text whether one was given.
     if (!scheme && !/:\d+$/.test(raw.split(/[/?#]/)[0])) url.port = "11434";
     if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1";
     const path = url.pathname.replace(/\/+$/, "");
@@ -435,7 +414,6 @@ async function requestLlm(prompt: string, config: ModelConfig, signal?: AbortSig
       return data.content?.filter((b) => b.type === "text").map((b) => b.text).join("") || "";
     }
 
-    // OpenAI-compatible Chat Completions
     const url = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (apiKey && apiKey !== "ollama") headers.authorization = `Bearer ${apiKey}`;
@@ -446,7 +424,6 @@ async function requestLlm(prompt: string, config: ModelConfig, signal?: AbortSig
       body: JSON.stringify({
         model,
         messages: [{ role: "user", content: prompt }],
-        // GPT-5 and later, o-series and Claude 5 ids answer HTTP 400 to a temperature, so they get none.
         ...(refusesTemperature(model) ? {} : { temperature: 0.1 }),
       }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000),
@@ -469,11 +446,9 @@ async function requestLlm(prompt: string, config: ModelConfig, signal?: AbortSig
   }
 }
 
-// --- Review Engine: the server's engines, so System One owns scores and gates when it is configured ---
 const SEVERITY: Record<string, string | undefined> = { high: "critical", medium: "warning", low: "suggestion", nit: "note" };
 async function runReview(diff: string, options: ReviewOptions = {}): Promise<LocalReview> {
   const { files = parseDiff(diff), title = "Local Workspace Review", body = "", guide = getLocalGuidelines() } = options;
-  // Explicit flags pick the language model; otherwise the installation's configured engines are used.
   const explicit = options.provider || options.model || options.baseUrl || options.key;
   const { reviewDiff } = await import("../core/server.ts");
   const r = await reviewDiff({ title, body, diff, files, guide, llm: explicit ? resolveModelConfig(options) : null, signal: options.signal || null });
@@ -492,13 +467,11 @@ async function runReview(diff: string, options: ReviewOptions = {}): Promise<Loc
   };
 }
 
-// --- Terminal UI Formatter ---
 function renderScorecard(result: LocalReview) {
   const { scores, blast, gates, summary, walkthrough, findings } = result;
 
   console.log(`\n${c.bold}${c.cyan}🦦 CodeOtter Review${c.reset}\n`);
 
-  // Scores Table
   console.log(`${c.bold}┌─ Quality & Risk Scores ─────────────────────────────┐${c.reset}`);
   console.log(`│ Quality Score:       ${renderGauge(scores.quality)} │`);
   console.log(`│ Blast Radius:        ${renderGauge(blast.score, 100, 16, true)} │`);
@@ -508,7 +481,6 @@ function renderScorecard(result: LocalReview) {
   console.log(`│ PR Hygiene:          ${renderGauge(scores.pr_hygiene)} │`);
   console.log(`${c.bold}└─────────────────────────────────────────────────────┘${c.reset}\n`);
 
-  // Pre-Merge Gates
   if (gates && gates.length) {
     console.log(`${c.bold}🛡️  Pre-Merge Safety Gates:${c.reset}`);
     for (const g of gates) {
@@ -518,13 +490,11 @@ function renderScorecard(result: LocalReview) {
     console.log();
   }
 
-  // Summary
   if (summary) {
     console.log(`${c.bold}📝 Summary:${c.reset}`);
     console.log(`  ${summary}\n`);
   }
 
-  // Walkthrough
   if (walkthrough && walkthrough.length) {
     console.log(`${c.bold}📂 File Walkthrough (${walkthrough.length} files):${c.reset}`);
     for (const w of walkthrough) {
@@ -533,7 +503,6 @@ function renderScorecard(result: LocalReview) {
     console.log();
   }
 
-  // Findings
   if (findings && findings.length) {
     console.log(`${c.bold}🔍 Review Findings (${findings.length}):${c.reset}\n`);
     for (const f of findings) {
@@ -559,7 +528,6 @@ function renderScorecard(result: LocalReview) {
   }
 }
 
-// --- GitHub/Forge PR Comment Formatter ---
 function formatMarkdownComment(result: LocalReview, _prUrl = "") {
   const { scores, blast, gates, summary, findings } = result;
   const lines = [
@@ -609,23 +577,17 @@ function formatMarkdownComment(result: LocalReview, _prUrl = "") {
   return lines.join("\n");
 }
 
-// --- `pr --post-comment`: one scores comment per PR, updated in place ---
 const SCORES_MARKER = "<!-- codeotter:scores -->";
 
-// What `pr --post-comment` posts: the scorecard, then the attribution line every
-// CodeOtter PR comment ends with (CODEOTTER_HIDE_ATTRIBUTION=1 leaves it out).
-// core/config.ts loads lazily, like the rest of core, so other commands never read it.
 async function prCommentBody(result: LocalReview, prUrl = ""): Promise<string> {
   const { attribution } = await import("../core/config.ts");
   return formatMarkdownComment(result, prUrl) + attribution();
 }
 
-// Runs gh with argv and optional stdin; a comment body always goes on stdin, never in argv.
 export type GhRunner = (args: string[], input?: string) => string;
 const ghRun: GhRunner = (args, input) =>
   execFileSync("gh", args, { encoding: "utf8", input, maxBuffer: 50 * 1024 * 1024, stdio: ["pipe", "pipe", "inherit"] });
 
-// Host and owner/repo of a PR URL, checked before they reach gh argv; null when the URL is not a PR URL.
 function prLocation(prUrl: string): { host: string; repo: string } | null {
   let url: URL;
   try {
@@ -651,10 +613,7 @@ function issueCommentOf(json: string): IssueComment | null {
   return typeof id === "number" && typeof login === "string" && typeof body === "string" ? { id, login, body } : null;
 }
 
-// Updates the scores comment this token posted earlier, else creates one. Only a comment
-// that starts with the marker and was written by the same login is edited: a marker in
-// another account's comment (a person, or the CodeOtter server's app) is never touched.
-// When the token's login cannot be read, it creates a comment and edits nothing.
+/** Updates the scores comment this token posted earlier, else creates one. */
 function upsertScoresComment(pr: { number: number; url: string }, body: string, gh: GhRunner = ghRun): { action: "created" | "updated"; id: number; url: string } {
   const where = prLocation(pr.url);
   const hostArgs = where && where.host !== "github.com" ? ["--hostname", where.host] : [];
@@ -671,7 +630,6 @@ function upsertScoresComment(pr: { number: number; url: string }, body: string, 
     for (const line of listed.split("\n")) {
       const comment = line.trim() ? issueCommentOf(line) : null;
       if (!comment || !comment.body.trimStart().startsWith(SCORES_MARKER)) continue;
-      // REST names an app's account "<slug>[bot]" where GraphQL may leave the suffix off; app names cannot copy another account's login.
       if (comment.login === viewer || comment.login === `${viewer}[bot]`) {
         target = comment;
         break;
@@ -694,8 +652,6 @@ function upsertScoresComment(pr: { number: number; url: string }, body: string, 
   return { action: target ? "updated" : "created", id, url: typeof fields.html_url === "string" ? fields.html_url : pr.url };
 }
 
-// The --fail-on-gate / --min-score check shared by `ci`, `review --fail-on-gate` and `pr --fail-on-gate`.
-// Gates come only from a System One model; without one, this is the Quality check.
 function gateFailures(result: LocalReview, minScore: number): string[] {
   const failures: string[] = [];
   if (result.scores.quality < minScore) failures.push(`Quality score (${result.scores.quality}) is below minimum threshold (${minScore})`);
@@ -703,13 +659,10 @@ function gateFailures(result: LocalReview, minScore: number): string[] {
   return failures;
 }
 
-// --- MCP (Model Context Protocol) Server Mode ---
 function startMcpServer(options: { url?: string | null; org?: string | null; local?: boolean } = {}) {
-  // The client closed the pipe (EPIPE): nothing left to answer, leave quietly.
   process.stdout.on("error", () => process.exit(0));
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
 
-  // --local serves this checkout even when a connection is saved (codeotter connect).
   const remote = options.local ? null : remoteTarget(options);
   const remoteEndpoint = remote?.endpoint || "";
   const remoteToken = remote?.token || "";
@@ -791,7 +744,6 @@ function startMcpServer(options: { url?: string | null; org?: string | null; loc
     return textBody ? JSON.parse(textBody) : null;
   }
 
-  // Serialise incoming stdin lines so responses stay deterministic and never interleave stdout writes.
   let queue: Promise<void> = Promise.resolve();
   rl.on("line", (line) => {
     queue = queue.then(async () => {
@@ -818,8 +770,6 @@ function startMcpServer(options: { url?: string | null; org?: string | null; loc
   });
 }
 
-// --- MCP connection: codeotter connect / disconnect ---
-// Reads a token typed at the terminal without echoing it.
 function readSecret(question: string): Promise<string> {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
@@ -870,7 +820,6 @@ function disconnectCommand() {
   console.log(clearConnection() ? "Disconnected. codeotter mcp serves this checkout again." : "Not connected.");
 }
 
-// --- CLI Entry Point & Flag Parser ---
 function printHelp(toStderr = false) {
   (toStderr ? console.error : console.log)(`
 ${c.bold}${c.cyan}🦦 CodeOtter CLI${c.reset} v${VERSION}
@@ -911,10 +860,6 @@ ${c.bold}OPTIONS:${c.reset}
 `);
 }
 
-// --- Argument validation ---
-// Every flag the CLI accepts, as printed in printHelp(). A flag outside this
-// set, or a word that is not a command, a flag value, or the one argument `pr`
-// and `connect` take, is a usage error: exit 2 before any git or model work.
 const VALUE_FLAG_SPELLINGS = new Set([
   "--base", "-b", "--diff", "--files", "--model", "--provider",
   "--base-url", "--key", "--min-score", "--url", "--token", "--org",
@@ -923,7 +868,6 @@ const BOOLEAN_FLAG_SPELLINGS = new Set([
   "--local", "-s", "--staged", "--fail-on-gate", "--post-comment",
   "--json", "-v", "--version", "-h", "--help",
 ]);
-// The documented commands, in the order printHelp() lists them.
 const CLI_COMMANDS = ["tui", "review", "pr", "ci", "mcp", "connect", "disconnect", "help"];
 
 function editDistance(a: string, b: string): number {
@@ -941,7 +885,7 @@ function editDistance(a: string, b: string): number {
 function didYouMean(unknown: string): string | null {
   if (!unknown.startsWith("--")) return null;
   let best: string | null = null;
-  let bestDistance = 3; // only suggest a flag one or two letters away
+  let bestDistance = 3;
   for (const known of [...VALUE_FLAG_SPELLINGS, ...BOOLEAN_FLAG_SPELLINGS]) {
     if (!known.startsWith("--")) continue;
     const distance = editDistance(unknown, known);
@@ -953,12 +897,10 @@ function didYouMean(unknown: string): string | null {
   return best;
 }
 
-// A close match for a mistyped command. Two-letter words get no hint: `xy` is
-// not a typo of any command, and `pr` is a real command rather than a slip.
 function didYouMeanCommand(unknown: string): string | null {
   if (unknown.length <= 2) return null;
   let best: string | null = null;
-  let bestDistance = 3; // only suggest a command one or two letters away
+  let bestDistance = 3;
   for (const known of CLI_COMMANDS) {
     const distance = editDistance(unknown, known);
     if (distance < bestDistance) {
@@ -969,8 +911,6 @@ function didYouMeanCommand(unknown: string): string | null {
   return best;
 }
 
-// Where a review's changes came from, named in the progress line and the review title. Order matches how the diff is read:
-// --diff, then --staged, then --base, else the working tree (`workingTreeTitle` is the title for that case).
 function reviewScope(source: { diffFile?: string | null; staged?: boolean | null; base?: string | null }, workingTreeTitle: string): { progress: string; title: string } {
   if (source.diffFile) {
     const name = source.diffFile === "-" ? "standard input" : source.diffFile;
@@ -983,9 +923,6 @@ function reviewScope(source: { diffFile?: string | null; staged?: boolean | null
 
 async function main() {
   let argv = process.argv.slice(2);
-  // Accept `--name=value` for value flags: split at the first `=` so a value
-  // that contains `=` (e.g. a --base-url query string) stays whole. Boolean
-  // flags and unknown options keep the equals sign and are rejected as usual.
   argv = argv.flatMap((arg) => {
     if (!arg.startsWith("--")) return [arg];
     const eq = arg.indexOf("=");
@@ -1004,16 +941,6 @@ async function main() {
 
   const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "review";
 
-  // Value of `--name <value>` (or its alias). The token after the flag must exist and not be another
-  // flag; a lone "-" is allowed because `--diff -` means standard input. Missing value → exit 2.
-  // `refuseEmpty` makes `--name ""` and `--name=` a usage error too: for `--base`, `--diff` and
-  // `--min-score` an empty value used to read as "not given" (or as a zero score), so a CI variable
-  // that expanded to nothing silently skipped the work. A whitespace-only value counts as empty:
-  // `Number(" ")` is 0, which would disable every quality gate. Flags where "" means "not given"
-  // (for example `--model "$MODEL"`) leave it off.
-  // A flag given more than once takes its last value, whichever spelling comes last (`--base` or
-  // `-b`), as git does: `ci $CODEOTTER_FLAGS --min-score 90` overrides a `--min-score` in the
-  // variable, and only the value used is checked.
   function flagValue(name: string, alias: string | null = null, refuseEmpty = false): string | null {
     const i = Math.max(argv.lastIndexOf(name), alias ? argv.lastIndexOf(alias) : -1);
     if (i === -1) return null;
@@ -1031,7 +958,6 @@ async function main() {
     console.error(`Invalid value for --min-score: expected a number from 0 to 100, got "${minScoreRaw}"`);
     process.exit(2);
   }
-  // Named `paths`, not `files`: runReview's `files` option is the parsed diff file list.
   const pathsRaw = flagValue("--files");
   const paths = pathsRaw === null ? null : pathsRaw.split(",").map((p) => p.trim()).filter(Boolean);
 
@@ -1054,14 +980,9 @@ async function main() {
     paths,
   };
 
-  // A typo in --provider used to fall through to resolveModelConfig's default
-  // branch and fail later with a connection error. Reject unknown names the
-  // same way unknown flags are rejected: exit 2 before any git or model work.
-  // `custom` is the "Custom OpenAI-compatible" provider; it goes through the
-  // default branch together with --base-url and stays valid.
   if (flags.provider && !KNOWN_PROVIDERS.includes(flags.provider)) {
     let best: string | null = null;
-    let bestDistance = 3; // only suggest a provider one or two letters away
+    let bestDistance = 3;
     for (const known of KNOWN_PROVIDERS) {
       const distance = editDistance(flags.provider, known);
       if (distance < bestDistance) {
@@ -1074,10 +995,6 @@ async function main() {
     process.exit(2);
   }
 
-  // Reject unknown flags and stray words before any git or model work runs.
-  // `pr` and `connect` take one positional argument; every other command
-  // takes none. A value flag consumes the token after it (flagValue above
-  // already exits 2 when that token is missing or another flag).
   let positional: string | undefined;
   {
     let positionalAllowed = command === "pr" || command === "connect";
@@ -1086,7 +1003,7 @@ async function main() {
       const arg = argv[i];
       if (arg.startsWith("-") && arg !== "-") {
         if (VALUE_FLAG_SPELLINGS.has(arg)) {
-          i++; // skip the flag's value
+          i++;
           continue;
         }
         if (BOOLEAN_FLAG_SPELLINGS.has(arg)) continue;
@@ -1111,9 +1028,6 @@ async function main() {
     if (flags.diffFile === "-") throw new Error("Use --diff <file> in the TUI; stdin is reserved for keyboard input.");
     const { startTui } = await import("./tui.ts");
     await startTui(flags);
-    // A local review may still have model requests in flight when the user quits, and blessed may leave
-    // stdin handles open. Exit hooks in core/server.ts terminate owned model runtimes (stopSidecars);
-    // shared PocketBase stays running. Both TUI paths exit explicitly.
     process.exit(0);
   }
 
@@ -1155,7 +1069,6 @@ async function main() {
       try {
         diff = getGitDiff({ staged: flags.staged, base: flags.base }, flags.paths);
       } catch (err) {
-        // execFileSync pipes git's stderr; surface it (e.g. "fatal: Needed a single revision" for a bad --base).
         const e = err as ErrorLike;
         const gitErr = typeof e.stderr === "string" ? e.stderr.trim() : (e.stderr ? String(e.stderr).trim() : "");
         console.error(`${c.red}Error: git diff failed${flags.base ? ` against ${flags.base}` : ""}: ${gitErr || e.message}${c.reset}`);
@@ -1164,8 +1077,6 @@ async function main() {
     }
 
     if (!diff.trim()) {
-      // `--json` exists for scripts, so an empty diff still answers with one JSON document: the same two fields
-      // the MCP gate check returns for an empty diff. Without it the human line stays as it was.
       if (flags.json) {
         console.log(JSON.stringify({ empty: true, summary: "No changes detected." }));
         return;
@@ -1187,7 +1098,6 @@ async function main() {
         renderScorecard(result);
       }
 
-      // CI gate enforcement
       if (flags.failOnGate || command === "ci") {
         const failures = gateFailures(result, flags.minScore);
         if (failures.length > 0) {
@@ -1202,7 +1112,6 @@ async function main() {
     } catch (err) {
       const message = (err as Error).message;
       console.error(`${c.red}Review failed: ${message}${c.reset}`);
-      // Core does not read OLLAMA_HOST (the web app sets the address in Settings), so the CLI adds how to change it.
       if (flags.provider === "ollama" && message.startsWith("Cannot connect to ")) console.error("If Ollama runs on another address, set OLLAMA_HOST=<host>:<port> or pass --base-url http://<host>:<port>/v1.");
       process.exit(1);
     }
@@ -1242,7 +1151,6 @@ async function main() {
         }
       }
 
-      // Checked after the comment is posted, so a PR that fails the check still gets its scorecard.
       if (flags.failOnGate) {
         const failures = gateFailures(result, flags.minScore);
         if (failures.length > 0) {

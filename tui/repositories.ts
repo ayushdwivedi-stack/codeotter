@@ -3,7 +3,6 @@ import { text } from "./review-output.ts";
 import { repoFromUrl } from "../core/forges.ts";
 import type { PullRequest as CorePullRequest } from "../core/forges.ts";
 
-// Stored review records as the TUI reads them; every model field is untrusted and rendered through text().
 export type PullRequest = Pick<CorePullRequest, "number" | "title" | "url">;
 export type ReviewGate = { label: string; pass: boolean; explanation?: string };
 export type ReviewFinding = { severity: string; title: string; file: string; line?: number | null; detail: string; suggestion?: string };
@@ -17,14 +16,12 @@ export type ReviewRecord = {
   blast?: { score?: number };
   gates?: ReviewGate[];
 };
-// A record with every score and a summary; see reviewComplete().
 export type CompleteReviewRecord = ReviewRecord & { review: NonNullable<ReviewRecord["review"]> & { scores: Record<string, number>; summary: string }; blast: { score: number } };
 export type Origins = Record<string, string>;
 export type RepositoryBoard = { repos: string[]; reviewed: ReviewRecord[]; open: PullRequest[]; forgeUrls?: Origins; model?: string; store?: string };
 export type RepositoryRow = { pr: PullRequest; record?: ReviewRecord; open?: boolean; error?: string; origins?: Origins };
 export type ReviewSections = { scores: string; summary: string; details: string };
 export type ReviewOptions = { signal?: AbortSignal; onProgress?: (record: ReviewRecord) => void; force?: boolean };
-// The core/server.ts functions the repository client calls.
 export type RepositoryCore = {
   repositoryBoard(org: string): Promise<RepositoryBoard>;
   repositoryReview(repo: string, pr: string, force: boolean): Promise<ReviewRecord>;
@@ -135,7 +132,6 @@ export function formatRepositoryReview(row: RepositoryRow | undefined): string {
 }
 
 export function createRepositoryClient({ core: suppliedCore, pollMs = 1000 }: { core?: RepositoryCore; pollMs?: number } = {}): RepositoryClient {
-  // Lazy import: the UI can show initialization errors instead of exiting before rendering.
   let core: Promise<RepositoryCore> | undefined;
   const services = (): Promise<RepositoryCore> => core ||= suppliedCore ? Promise.resolve(suppliedCore) : import("../core/server.ts");
   return {

@@ -13,7 +13,6 @@ export type TuiFlags = WorkspaceOptions & { local?: boolean };
 type Action = { label: string; run: () => void };
 type SourceItem = { label: string; options?: Partial<WorkspaceOptions>; branch?: boolean; file?: boolean };
 
-// Only the interactive entry point imports Blessed. CI and MCP remain plain stdio.
 export async function startTui(flags: TuiFlags = {}, { screen: suppliedScreen, workspace = createWorkspace(flags) }: { screen?: Widgets.Screen; workspace?: Workspace } = {}): Promise<void> {
   if (!flags.local) {
     const { startRepositoryTui } = await import("./repository-tui.ts");
@@ -136,12 +135,10 @@ export async function startTui(flags: TuiFlags = {}, { screen: suppliedScreen, w
       const key = ({ Provider: "provider", Model: "model", "Base URL": "baseUrl", "Review title": "title", "Review description": "body" } as const)[label];
       const config: Partial<Record<typeof key, string>> = workspace.config;
       prompt(label, config[key] || "", value => {
-        // Changing provider clears the previous model and endpoint overrides.
         workspace.configure(key === "provider" ? { provider: value, model: null, baseUrl: null } : { [key]: value }); render();
       });
     });
   }
-  // The MCP connection dialog (same connection as `codeotter connect`); its keys are its own while open.
   let dialog = false;
   function mcp() {
     dialog = true;

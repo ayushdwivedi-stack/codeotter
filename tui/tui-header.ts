@@ -8,8 +8,6 @@ import { PRIMARY, applyBrandColor } from "./tui-theme.ts";
 const version: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 export const HEADER_HEIGHT = 7;
 
-// Blessed's Unicode tables predate the otter emoji. Reserve both display cells
-// in content layout and cursor output, otherwise the entire title row drifts.
 if (blessed.unicode.charWidth("🦦") !== 2) {
   const charWidth = blessed.unicode.charWidth;
   blessed.unicode.charWidth = (value: string | number, index = 0) =>
@@ -17,8 +15,6 @@ if (blessed.unicode.charWidth("🦦") !== 2) {
   blessed.unicode.chars.all = new RegExp(`(${blessed.unicode.chars.all.source}|🦦)`, "g");
 }
 
-// Standard terminal colors keep metadata readable on Windows' 16-color palette.
-// The favicon occupies three rows; unsupported terminals retain the native emoji.
 export type TuiHeader = ReturnType<typeof createTuiHeader>;
 
 export function createTuiHeader(screen: Widgets.Screen, mode: "repositories" | "local" = "repositories") {
