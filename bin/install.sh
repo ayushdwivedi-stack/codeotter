@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# Installs CodeOtter on a Linux server: Docker, the release image, hourly Watchtower updates,
-# and HTTPS through Caddy when a domain is given.
-#
-#   curl -fsSL https://raw.githubusercontent.com/dharmeshgurnani/CodeOtter/main/bin/install.sh | sudo bash
-#   curl -fsSL https://raw.githubusercontent.com/dharmeshgurnani/CodeOtter/main/bin/install.sh | sudo CODEOTTER_DOMAIN=review.example.com bash
-#
-# Optional: CODEOTTER_DOMAIN (DNS A record must point here), CODEOTTER_DIR (default /opt/codeotter),
-# CODEOTTER_REF (git ref for the Compose files, default main), and GH_TOKEN, LLM_API_KEY, LLM_MODEL,
-# ANTHROPIC_API_KEY, OPENAI_API_KEY, copied into .env on first install.
-# Re-running keeps .env (and its PocketBase password), refreshes the Compose files and restarts.
+# Installs CodeOtter on a Linux server.
 set -euo pipefail
 
 REF="${CODEOTTER_REF:-main}"
@@ -28,7 +19,6 @@ mkdir -p "$DIR"
 cd "$DIR"
 curl -fsSL "$RAW/docker-compose.yml" -o docker-compose.yml
 curl -fsSL "$RAW/bin/deploy/caddy.yml" -o caddy.yml
-# Not used until .env names it in COMPOSE_FILE. Releases up to 0.12 have no such file.
 curl -fsSL "$RAW/bin/deploy/sandbox.yml" -o sandbox.yml || true
 
 if [ ! -f .env ]; then

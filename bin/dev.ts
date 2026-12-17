@@ -25,7 +25,6 @@ console.log("\x1b[36m%s\x1b[0m", "\n🦦 Starting CodeOtter dev environment...")
 console.log("\x1b[90m%s\x1b[0m", `• Backend API on http://localhost:${apiPort}`);
 console.log("\x1b[90m%s\x1b[0m", `• Frontend Vite Dev Server on http://localhost:${webPort} (via ${clientRunner})\n`);
 
-// Ensure web dependencies are installed
 if (!existsSync(join(webDir, "node_modules"))) {
   console.log("\x1b[33m%s\x1b[0m", `Installing web dependencies with ${clientRunner}...`);
   const installArgs = usePnpm ? ["-C", webDir, "install"] : ["--prefix", webDir, "install", "--include=dev", "--no-audit", "--no-fund"];
@@ -41,14 +40,12 @@ if (!existsSync(join(webDir, "node_modules"))) {
   }
 }
 
-// 1. Backend Server (node core/server.ts)
 const server = spawn(process.execPath, [join(root, "core", "server.ts")], {
   cwd: root,
   stdio: ["inherit", "pipe", "pipe"],
   env: { ...process.env, PORT: apiPort },
 });
 
-// 2. Vite Frontend Dev Server (bound to PORT/3000 and proxying backend routes to apiPort)
 const viteFlags = ["--host", "0.0.0.0", "--port", webPort, "--strictPort"];
 const webArgs = usePnpm ? ["-C", webDir, "dev", ...viteFlags] : ["--prefix", webDir, "run", "dev", "--", ...viteFlags];
 const webEnv = { ...process.env, PORT: webPort, API_PORT: apiPort };
@@ -81,8 +78,6 @@ pipePrefixed(server.stderr, "[server:err]", "\x1b[31m");
 pipePrefixed(web.stdout, "[vite]", "\x1b[32m");
 pipePrefixed(web.stderr, "[vite:err]", "\x1b[33m");
 
-// Kill a child and everything it spawned. On Windows `child.kill()` only reaches the direct child
-// (cmd.exe), leaving Vite's node process and the server's PocketBase orphaned; taskkill /T takes the tree.
 function killTree(child: ChildProcess) {
   if (!child || child.pid === undefined || child.exitCode !== null) return;
   if (isWin) {

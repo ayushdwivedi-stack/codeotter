@@ -1,7 +1,5 @@
 #!/bin/sh
-# Every commit names its GitHub issue (#N). Installed by `pnpm install` (core.hooksPath=.githooks).
-# On a branch named <type>/<N>-slug, (#N) is appended to the subject when missing.
-# Exempt: merge, fixup and squash commits, and release/* or dependabot/* branches.
+# Every commit names its GitHub issue.
 
 msg_file="$1"
 subject=$(sed -n '/^[^#]/{p;q;}' "$msg_file")

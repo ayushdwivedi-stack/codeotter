@@ -1,14 +1,5 @@
 #!/usr/bin/env node
-// Builds a candidate set for bin/calibrate-triage.ts from a repository's public GitHub history, read through gh:
-//
-//   node bin/triage-set.ts vercel/next.js facebook/react --reverted 12 --out set.jsonl
-//
-// reverted: a merged pull request that a later merged `Revert "..."` pull request or commit names (by number or by merge
-//           commit), within --days of its merge.
-// clean:    merged in the same week as a reverted one, at least --days ago, and no pull request, issue or commit of the
-//           repository has mentioned it since the merge (so neither a revert nor a follow-up fix names it).
-// Bot pull requests and reverts themselves are left out. `incident` is never guessed: relabel by hand. Every row says in
-// `note` what its label rests on; read the file before scoring it.
+// Builds a triage calibration set from GitHub history.
 import { createHash } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -25,10 +16,7 @@ interface GhEvent { event: string; created_at?: string; commit_id?: string | nul
 
 const DAY = 86400e3;
 const REVERT_RE = /^revert\b/i;
-// `Revert "Title"` as GitHub writes it, and the conventional-commit `revert: "title"`.
 const REVERT_TITLE_RE = /^revert:?\s+["“](.+)["”]/i;
-// What a revert names: "Reverts owner/repo#12" (GitHub's button), "This reverts commit <sha>" (git revert), or the
-// reverted squash commit's own "(#12)" in the quoted title. Null when it names nothing in this repository.
 export function revertTarget(repo: string, title: string, body: string): { number: number } | { sha: string } | null {
   const quoted = REVERT_TITLE_RE.exec(title)?.[1];
   if (!quoted || REVERT_RE.test(quoted)) return null;
@@ -39,8 +27,6 @@ export function revertTarget(repo: string, title: string, body: string): { numbe
   const inTitle = /\(#(\d+)\)$/.exec(quoted.trim());
   return inTitle ? { number: Number(inTitle[1]) } : null;
 }
-// True when nothing in the repository names the pull request after its merge. Pull requests opened by bots (release notes,
-// dependency bumps) and other repositories do not count as a follow-up.
 export function quietSinceMerge(repo: string, events: GhEvent[]): boolean {
   const merge = events.find((e) => e.event === "merged");
   const at = Date.parse(merge?.created_at || "");
@@ -51,7 +37,6 @@ export function quietSinceMerge(repo: string, events: GhEvent[]): boolean {
 }
 
 export async function buildSet(repo: string, o: SetOptions, get: GhGet, log: (line: string) => void = () => {}): Promise<SetRow[]> {
-  // GitHub allows 30 searches a minute, far below its other limits
   let next = 0;
   const search = async <T>(kind: "issues" | "commits", q: string, sort: string, pages: number): Promise<T[]> => {
     const items: T[] = [];
@@ -79,13 +64,11 @@ export async function buildSet(repo: string, o: SetOptions, get: GhGet, log: (li
   const taken = new Set<number>();
   for (const r of targets) {
     if (bad.length >= o.reverted) break;
-    // a 404 is a number that names an issue, or a commit that is gone
     const pull = "number" in r.target
       ? ((await get(`repos/${repo}/pulls/${r.target.number}`).catch(gone)) as GhPull | null)
       : (((await get(`repos/${repo}/commits/${r.target.sha}/pulls`).catch(gone)) as GhPull[] | null) || []).find((p) => p.merge_commit_sha === (r.target as { sha: string }).sha);
     if (!pull?.merged_at || taken.has(pull.number) || pull.user?.type === "Bot" || REVERT_RE.test(pull.title)) continue;
     const after = Date.parse(r.at) - Date.parse(pull.merged_at);
-    // old enough for a clean one from the same week to have had its --days too
     if (!(after > 0 && after <= o.days * DAY) || Date.parse(pull.merged_at) > o.now - (o.days + 3) * DAY) continue;
     taken.add(pull.number);
     bad.push({ repo, pr: pull.number, label: "reverted", title: pull.title, mergedAt: pull.merged_at, note: `reverted by ${r.by} after ${(after / DAY).toFixed(1)} days` });
@@ -98,7 +81,6 @@ export async function buildSet(repo: string, o: SetOptions, get: GhGet, log: (li
     const day = (d: number) => new Date(Date.parse(b.mergedAt || "") + d * DAY).toISOString().slice(0, 10);
     const pool = (await search<GhSearchPull>("issues", `repo:${repo} is:pr is:merged merged:${day(-3)}..${day(3)}`, "created", 1))
       .filter((p) => p.user?.type !== "Bot" && !REVERT_RE.test(p.title) && !taken.has(p.number) && !named.numbers.has(p.number) && Date.parse(p.pull_request?.merged_at || "") < o.now - o.days * DAY)
-      // an arbitrary order that is the same on every run
       .map((p) => ({ p, k: createHash("sha256").update(`${repo}#${p.number}`).digest("hex") })).sort((x, y) => x.k.localeCompare(y.k)).map((x) => x.p);
     let found = 0;
     for (const p of pool.slice(0, 20 * o.cleanPer)) {
@@ -135,7 +117,6 @@ async function main(): Promise<void> {
     const get: GhGet = async (path) => JSON.parse(await ghAsync("api", path));
     const rows: SetRow[] = [];
     for (const repo of repos) {
-      // search refuses the old name of a moved repository, so the rows carry the current one
       const info = (await get(`repos/${repo}`)) as { private?: boolean; full_name?: string };
       if (info.private !== false || !info.full_name) throw new Error(`${repo} is not public`);
       rows.push(...(await buildSet(info.full_name, opts, get, (line) => console.error(line))));

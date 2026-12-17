@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// Validates the public docs/ folder before it is published to docs.codeotter.io.
-//
-// Contributors may write Markdown and MDX that uses Fumadocs components, but nothing
-// that runs code at build time: no import/export, no {expressions}, no unknown
-// components, no event-handler attributes. See docs/README.md for the rules.
-//
-// Usage: node check-docs.mjs [docsDir]   (default: docs)
-
+// Validates the docs/ folder before it is published.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, extname, basename, sep } from 'node:path';
 import { unified } from 'unified';
@@ -18,7 +11,6 @@ import { parse as parseYaml } from 'yaml';
 
 const docsDir = process.argv[2] ?? 'docs';
 
-// Components the docs site registers (see components/mdx.tsx in the site repo).
 const COMPONENTS = new Set([
   'Callout',
   'Cards',
@@ -33,9 +25,7 @@ const COMPONENTS = new Set([
   'Folder',
   'File',
 ]);
-// Plain HTML tags that are safe to write inline.
 const HTML_TAGS = new Set(['br', 'details', 'summary', 'kbd', 'sub', 'sup']);
-// Attributes whose value may be an array of string literals, e.g. <Tabs items={['a', 'b']}>.
 const ARRAY_ATTRS = new Set(['items']);
 const BLOCKED_ATTRS = new Set(['dangerouslySetInnerHTML', 'style', 'ref', 'srcdoc']);
 
@@ -103,7 +93,7 @@ function checkPage(file, text) {
       case 'mdxJsxFlowElement':
       case 'mdxJsxTextElement': {
         const name = node.name;
-        if (name === null) break; // <></> fragment
+        if (name === null) break;
         if (!COMPONENTS.has(name) && !HTML_TAGS.has(name)) {
           fail(
             file,
@@ -181,7 +171,7 @@ for (const full of files) {
   const ext = extname(full).toLowerCase();
   const stem = basename(full, extname(full));
 
-  if (rel === 'README.md') continue; // contributor guide, not published
+  if (rel === 'README.md') continue;
 
   if (rel.startsWith('images/')) {
     if (!IMAGE_EXTS.has(ext)) fail(file, `images must be ${[...IMAGE_EXTS].join(', ')} (SVG is not accepted)`);

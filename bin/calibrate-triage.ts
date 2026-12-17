@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// Measures fast triage on past pull requests with known outcomes: scores each one with the product's own scoreTriage()
-// (core/engines.ts) and prints precision and recall at every stop threshold as Markdown. Method: docs/ci-triage.mdx.
-//
-//   TRIAGE_S1_PROVIDER=jev TYPESAFE_API_KEY=... node bin/calibrate-triage.ts set.jsonl
-//
-// The System One model comes from the environment only, never from an installation: the script runs in a throwaway
-// CODEOTTER_HOME and posts nothing. A pull request the model cannot score is listed as not scored; nothing stands in for it.
+// Measures fast triage on past pull requests.
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,8 +10,6 @@ import type { S1Answers, S1Config } from "../core/models.ts";
 
 export const LABELS = ["reverted", "incident", "clean"] as const;
 export type Label = (typeof LABELS)[number];
-// One line of the set: a pull request (`repo` + `pr`) or a diff file (`diff`, relative to the set, with `title` and `body`).
-// `note`, `mergedAt` and other fields are for the person reviewing the labels.
 export interface SetRow { repo: string; pr?: number; diff?: string; title?: string; body?: string; label: Label; note?: string; mergedAt?: string }
 export interface Scored { id: string; label: Label; risk: number; blast: number }
 export interface ThresholdRow { threshold: number; stopped: number; precision: number | null; precisionLow: number; recall: number; f1: number; stopRate: number; cleanStopped: number }
@@ -53,13 +45,12 @@ export function parseSet(text: string, repoOk: (repo: string) => boolean): SetRo
   return rows;
 }
 
-// Lower end of the 95% Wilson interval of k successes in n: what the measured share still guarantees on a small set.
+/** Lower end of the 95% Wilson interval of k successes in n. */
 export function wilsonLow(k: number, n: number, z = 1.96): number {
   if (!n) return 0;
   const p = k / n;
   return Math.max(0, (p + (z * z) / (2 * n) - z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n));
 }
-// Triage stops at or above the threshold, so a positive is risk >= threshold; reverted and incident are the bad ones.
 export function thresholdRows(scored: Scored[], thresholds: number[]): ThresholdRow[] {
   const bad = scored.filter(isBad).length;
   const clean = scored.length - bad;
@@ -75,7 +66,7 @@ export function thresholdRows(scored: Scored[], thresholds: number[]): Threshold
     };
   });
 }
-// The chance that a bad pull request scores above a clean one (ROC AUC, ties count half): 0.5 is no separation.
+/** ROC AUC, ties counted half. */
 export function auc(scored: Scored[]): number {
   const bad = scored.filter(isBad);
   const clean = scored.filter((s) => !isBad(s));
@@ -83,9 +74,6 @@ export function auc(scored: Scored[]): number {
   for (const b of bad) for (const c of clean) wins += b.risk > c.risk ? 1 : b.risk === c.risk ? 0.5 : 0;
   return wins / (bad.length * clean.length);
 }
-// A threshold qualifies when its precision reaches the floor and, at 95% confidence, beats the share of bad pull requests
-// in the set (what stopping at random would give). Among those: the highest recall (or F1), then precision, then the
-// higher threshold. Null: the set supports no threshold.
 export function recommend(rows: ThresholdRow[], badShare: number, { rule, minPrecision }: Rule): ThresholdRow | null {
   const ok = rows.filter((r) => r.precision !== null && r.precision >= minPrecision && r.precisionLow > badShare);
   return ok.sort((a, b) => b[rule] - a[rule] || (b.precision ?? 0) - (a.precision ?? 0) || b.threshold - a.threshold)[0] || null;
@@ -114,8 +102,6 @@ export function report(scored: Scored[], rows: ThresholdRow[], settable: number[
   ].join("\n");
 }
 
-// core/ reads its home when it is first imported, so this runs before any import of it. The closed port keeps
-// core/store.ts off a local PocketBase, which may be a live installation's.
 export function throwawayHome(): string {
   const home = mkdtempSync(join(tmpdir(), "codeotter-calibrate-"));
   Object.assign(process.env, { CODEOTTER_HOME: home, PB_URL: "http://127.0.0.1:9", CODEOTTER_UPDATE_CHECK: "0" });
@@ -123,8 +109,6 @@ export function throwawayHome(): string {
 }
 
 export interface Change { pr: PullRequest; diff: string }
-// `<cache>/changes` holds each pull request as read from its git server, `<cache>/answers.jsonl` the raw model answers keyed
-// by everything that was sent, so a re-run pays only for what changed.
 export async function scoreSet(rows: SetRow[], c: S1Config, cache: string, load: (r: SetRow) => Promise<Change>, log: (line: string) => void = () => {}): Promise<{ scored: Scored[]; failed: string[] }> {
   const { scoreTriage } = await import("../core/engines.ts");
   const { askSystemOne } = await import("../core/models.ts");
@@ -132,7 +116,6 @@ export async function scoreSet(rows: SetRow[], c: S1Config, cache: string, load:
   const file = join(cache, "answers.jsonl");
   const answers = new Map<string, S1Answers>();
   for (const line of existsSync(file) ? readFileSync(file, "utf8").split("\n") : []) {
-    // a run stopped mid-write leaves half a line: that pull request is asked again
     try { const e = JSON.parse(line) as { key: string; answers: S1Answers }; answers.set(e.key, e.answers); } catch {}
   }
   const scored: Scored[] = [];
@@ -229,7 +212,6 @@ async function main(): Promise<void> {
     };
     let c = config();
     if (c.local) {
-      // a CodeOtter running on this machine serves its own model on the same port and would answer in our place
       if (await fetch(`http://127.0.0.1:${sidecars.s1.port}/health`, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)) fail(`Port ${sidecars.s1.port} is in use: stop the running CodeOtter (or its local model) first`);
       stop = () => stopSidecar("s1");
       if (!modelReady(c.local) && o.download) {
@@ -248,7 +230,6 @@ async function main(): Promise<void> {
     console.log(report(scored, thresholdRows(scored, thresholds), settable, rule, { model, current: TRIAGE_STOP.default, failed }));
   } finally {
     stop();
-    // Windows keeps a just-killed runtime's files locked for a moment
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 }
