@@ -7,7 +7,7 @@ description: Review profiles, smart context, self-check, PR tools, comment comma
 
 The review page is a side-by-side 30/70 layout: calibrated **0–100 gauges** on the left; on the right, the **review agent's transcript**, streamed live, the review itself, an **architecture and blast-radius Mermaid diagram** (rendered offline, with a raw-source toggle), cohort file walkthroughs and severity-ranked findings. Re-run scores or the written review independently with one click.
 
-While a review runs, the transcript shows what the [review agent](/docs/dual-engine#the-review-agent) is doing as it happens: its text, its reasoning when the provider sends it, each tool call and what came back. It is saved with the review. When a review fails, the transcript stays on the page under the error. Known secrets are masked, and output that quotes a related repository is hidden from anyone who cannot open that repository.
+While a review runs, the transcript shows what the [review agent](/docs/dual-engine#the-review-agent) is doing as it happens: its text, its reasoning when the provider sends it, each tool call and what came back. It is saved with the review. When a review fails, the transcript stays on the page under the error. Secret values that gitleaks reports are masked in it ([what is and is not masked](/docs/review-context#static-analysis)), and output that quotes a related repository is hidden from anyone who cannot open that repository.
 
 ## Context the models see
 
