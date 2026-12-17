@@ -1,5 +1,4 @@
-// CodeReviewer as a model the review agent can run. It has no chat endpoint and no tools: the sidecar writes one comment
-// per diff hunk. This adapter streams those comments and ends with the submit_review call any other model makes.
+// CodeReviewer as a Pi model.
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "@earendil-works/pi-ai";
 import { ensureSidecar } from "./local-models.ts";
@@ -8,7 +7,6 @@ import type { LlmConfig } from "./models.ts";
 
 interface Hunk { file: string; diff: string; header?: string }
 const BATCH = 4;
-// The sidecar's comment for each hunk, "" where it has none.
 export async function hunkComments(hunks: Hunk[], c: LlmConfig, signal?: AbortSignal): Promise<string[]> {
   const timeout = AbortSignal.timeout(900000);
   const res = await fetch(`http://127.0.0.1:${await ensureSidecar(c.local as LocalModel)}/v1/review`, {

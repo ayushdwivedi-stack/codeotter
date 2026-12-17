@@ -1,5 +1,4 @@
-// Sign-in: the current user, avatars, the OAuth start and callback, logout, the GitHub App manifest callback and the
-// login page's data. Mounted at /. Public: each route checks what it needs itself.
+// Sign-in routes.
 import { Hono } from "hono";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -17,10 +16,8 @@ import { cookie, own, session } from "./middleware.ts";
 
 export const auth = new Hono();
 
-// POST /app-manifests/{code}/conversions: the fields this callback reads.
 type GithubAppConversion = { id?: number; slug?: string; html_url?: string; owner?: { login?: string } | null; pem?: string; client_id?: string; client_secret?: string; webhook_secret?: string };
 
-// Showcase content for the login page's right column: showcase.json next to the server, editable without code.
 auth.get("/api/login", async (c) => {
   const file = join(import.meta.dirname, "..", "showcase.json");
   const showcase = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { headline: "Code Otter", sub: "", groups: [] };
@@ -29,7 +26,6 @@ auth.get("/api/login", async (c) => {
     try {
       const m = await store.authMethods();
       const only = await ssoRequired();
-      // SSO's button carries the display name the admin gave it (Okta, Google Workspace, ...)
       providers = Object.entries(LOGIN_PROVIDERS).flatMap(([id, spec]) => {
         const p = m.oauth2?.enabled ? m.oauth2.providers.find((x) => x.name === spec.pb) : undefined;
         if (!p || (only && spec.pb !== SSO_PB)) return [];
@@ -45,13 +41,11 @@ auth.get("/api/me", async (c) => {
   return c.json({ user: u ? { id: u.id, name: u.name, email: u.email, role: u.role, avatar: u.avatar } : null, signInAvailable: !!PB_URL });
 });
 
-// Only the signed-in user's own avatar file, proxied from PocketBase.
 auth.get("/api/me/avatar", async (c) => {
   const u = await currentUser(session(c));
   const name = c.req.query("f") || "";
   if (!u || u.id !== c.req.query("id") || !/^[\w.-]+$/.test(name)) return c.body(null, 404);
   const f = await store.userFile(u.id, name);
-  // PocketBase's own status, passed through (Hono types the body overload by status class)
   return c.body(await f.arrayBuffer(), f.status as ContentfulStatusCode, { "content-type": f.headers.get("content-type") || "image/png", "cache-control": "private, max-age=3600" });
 });
 
@@ -80,8 +74,6 @@ auth.get("/auth/callback", async (c) => {
   cookie(c, "pr_oauth", "", 0);
   const fail = (msg: string) => c.redirect(`/login?login_error=${encodeURIComponent(msg)}`, 302);
   const q = c.req.query();
-  // A GitHub App made with "Request user authorization during installation" sends the installer here, not to its
-  // setup URL, with a code we never asked for. It is an install, not a sign-in: carry on where the install started.
   if (!flow && q.installation_id) {
     const done = (await store.getSetting("onboardingComplete")) === true;
     return c.redirect(done ? "/settings/git?connected=github" : "/onboarding?step=2&connected=github", 302);
@@ -91,19 +83,14 @@ auth.get("/auth/callback", async (c) => {
   const code = q.code;
   if (!code) return fail("Sign-in returned no code, try again");
   let signedIn: AuthResult | undefined;
-  // the provider's login, or the account's email, for the audit log (a refused sign-in has no account left)
   const who = () => signedIn?.meta?.username || signedIn?.record.email || "";
   try {
     signedIn = await store.authWithOAuth2({ provider: flow.provider, code, codeVerifier: flow.codeVerifier, redirectURL: `${APP_URL}/auth/callback` });
-    // First account: owner. Later ones need an invite; an uninvited account is deleted again, never left usable.
-    // Microsoft: the directory's mail (or UPN), trusted only while the app is pinned to one tenant
     let entraEmail = "";
     if (flow.provider === "microsoft") {
       const p = (await store.getOAuth()).providers.find((x) => x.name === "microsoft");
       if (ENTRA_TENANT_RE.test(entraTenant(p))) entraEmail = String(signedIn.meta?.email || signedIn.meta?.rawUser?.mail || signedIn.meta?.rawUser?.userPrincipalName || "");
     }
-    // SSO: a verified email in an allowed domain. PocketBase links a new OAuth identity to an existing account with the
-    // same email, so an account that also signs in another way is reached through SSO only with such an address.
     if (flow.provider === SSO_PB) {
       entraEmail = await ssoEmail(signedIn.record, signedIn.meta?.rawUser);
       if (!entraEmail && signedIn.record.role && (await store.identities(signedIn.record.id)).some((p) => p !== SSO_PB)) return fail("SSO sign-in needs a verified email in an allowed domain");
@@ -128,7 +115,6 @@ auth.post("/api/auth/logout", (c) => {
   return c.json({ ok: true });
 });
 
-// GitHub returns here after the user creates the app from our manifest (Settings / Git providers or onboarding).
 auth.get("/github/manifest/callback", async (c) => {
   const returnTo = getCookie(c, "pr_manifest_return") || "/settings/git";
   const fail = (msg: string) => c.redirect(`${returnTo}?error=${encodeURIComponent(msg)}`, 302);
@@ -136,13 +122,12 @@ auth.get("/github/manifest/callback", async (c) => {
   if (!state || state !== c.req.query("state")) return fail("GitHub app creation state mismatch, try again");
   const conv = await fetch(`https://api.github.com/app-manifests/${encodeURIComponent(String(c.req.query("code")))}/conversions`, { method: "POST", headers: { accept: "application/vnd.github+json", "user-agent": "CodeOtter" } });
   if (!conv.ok) return fail(`GitHub rejected the app manifest (${conv.status})`);
-  const app = (await conv.json()) as GithubAppConversion; // GitHub's reply to our own manifest; fields are optional
+  const app = (await conv.json()) as GithubAppConversion;
   const o = await store.getOAuth();
   await store.setOAuth({ ...o, enabled: true, providers: [...o.providers.filter((p) => p.name !== "github"), { name: "github", clientId: app.client_id, clientSecret: app.client_secret }] });
   await store.setSetting("primaryProvider", "github");
   const prev = (await store.getSetting("githubApp")) || {};
   await store.setSetting("githubApp", {
-    // secrets this instance minted itself survive a new app: running forwarders and Action workflows keep signing with them
     ...(prev.forwardSecret ? { forwardSecret: prev.forwardSecret } : {}),
     ...(prev.actionSecret ? { actionSecret: prev.actionSecret } : {}),
     id: app.id,

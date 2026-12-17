@@ -1,9 +1,4 @@
-// Context from related repositories: up to RELATED_MAX onboarded repositories in the same organization and on the same
-// provider (Repository settings, repoSettings[repo].review.related) are searched for usages of the symbols a pull
-// request changes. Each provider's own credentials search only its own repositories, so a related repository is never
-// on another provider. Bounded in symbols, hits, snippet size and time, per repository and in total; results are
-// cached by related repository + reviewed head SHA; a related repository that fails or times out is reported, never
-// fails the review. What a viewer sees of the results is filtered at render time (forViewer).
+// Review context from related repositories.
 import { searchClone } from "./clones.ts";
 import { FORGES, REPO_RE } from "./config.ts";
 import { forgeId, forgeOf, ghAsync, isForgeRepo } from "./git.ts";
@@ -14,24 +9,19 @@ import type { OutsideCaller, OutsideImpact, RelatedRepoResult } from "./diff.ts"
 
 export const RELATED_MAX = 7;
 export interface RelatedBudget {
-  symbols: number; // symbols searched per repository
-  perRepoHits: number; // callers kept per repository
-  totalHits: number; // callers kept over all repositories
-  perRepoMs: number; // time for one repository's searches
-  totalMs: number; // time for the whole related search
+  symbols: number;
+  perRepoHits: number;
+  totalHits: number;
+  perRepoMs: number;
+  totalMs: number;
   snippetChars: number;
 }
 export const RELATED_BUDGET: RelatedBudget = { symbols: 5, perRepoHits: 6, totalHits: 24, perRepoMs: 8000, totalMs: 20000, snippetChars: 160 };
 
 // <scope>
-// The organization part of a repository id, provider prefix included ("gitea~acme" for "gitea~acme/api").
 const orgOf = (repo: string) => String(repo).split("/")[0] || "";
-// Same organization and same provider, and not the repository itself.
 export const sameScope = (repo: string, other: string) => other !== repo && REPO_RE.test(other) && orgOf(other) === orgOf(repo) && forgeId(other) === forgeId(repo);
-// What Repository settings offers: the other onboarded repositories in scope.
 export const relatedChoices = (repo: string, onboarded: string[]): string[] => onboarded.filter((r) => sameScope(repo, r));
-// A Repository settings save: refuses more than RELATED_MAX or any repository out of scope (not onboarded, another
-// organization, another provider).
 export function validateRelated(repo: string, list: unknown, onboarded: string[]): string[] {
   if (list !== undefined && list !== null && !Array.isArray(list)) throw new Error("Related repositories must be a list");
   const picked = [...new Set((Array.isArray(list) ? list : []).map(String))];
@@ -41,14 +31,12 @@ export function validateRelated(repo: string, list: unknown, onboarded: string[]
   if (bad) throw new Error(`${bad} is not an onboarded repository in the same organization and provider`);
   return picked;
 }
-// At review time: the stored list, minus anything no longer in scope (offboarded since it was saved).
 export const usableRelated = (repo: string, list: string[], onboarded: string[]): string[] => {
   const ok = new Set(relatedChoices(repo, onboarded));
   return [...new Set(list)].filter((r) => ok.has(r)).slice(0, RELATED_MAX);
 };
 // </scope>
 
-// <search>
 interface Cached { at: number; callers: OutsideCaller[]; status: "ok" | "unsupported" }
 const cache = new Map<string, Cached>();
 const CACHE_MS = 30 * 60e3;
@@ -58,8 +46,6 @@ const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const SKIP_FILE = new RegExp(`\\.(${SKIP_EXT.map(literal).join("|")})$`, "i");
 const wordRe = (sym: string) => new RegExp(`(^|[^\\w$])${literal(sym)}([^\\w$]|$)`);
 
-// One symbol in one repository: the provider's code search (GitHub through gh, the others through forges.ts), or a cached
-// shallow clone where the server has no code search API (Forgejo and Gitea, core/clones.ts). null: neither is available.
 async function searchRepo(repo: string, sym: string, limit: number): Promise<CodeHit[] | null> {
   if (isForgeRepo(repo)) {
     const forge = forgeOf(repo);
@@ -101,7 +87,6 @@ async function oneRepo(repo: string, symbols: string[], sha: string, b: RelatedB
         const file = String(h.path || "").replace(/\\/g, "/");
         if (!file || file.split("/").some((s) => s === "..") || SKIP_FILE.test(file)) continue;
         const snippet = String(h.snippet || "").replace(/\s+/g, " ").trim();
-        // code search matches tokens loosely; keep a hit only when its snippet names the symbol (or has no snippet)
         if (snippet && !wordRe(sym).test(snippet)) continue;
         const id = `${file}:${h.line}:${sym}`;
         if (seen.has(id)) continue;
@@ -120,7 +105,6 @@ async function oneRepo(repo: string, symbols: string[], sha: string, b: RelatedB
   return done("ok", callers);
 }
 
-// Search every related repository in parallel for the changed symbols. `sha` is the reviewed head (the cache key).
 export async function relatedImpact(related: string[], symbols: string[], sha: string, b: RelatedBudget = RELATED_BUDGET): Promise<Pick<Required<OutsideImpact>, "related" | "relatedCallers" | "relatedFormatted">> {
   const syms = symbols.slice(0, b.symbols);
   const list = related.slice(0, RELATED_MAX);
@@ -132,7 +116,6 @@ export async function relatedImpact(related: string[], symbols: string[], sha: s
   return { related: runs.map((r) => r.result), relatedCallers: callers, relatedFormatted: formatRelated(callers) };
 }
 
-// The prompt block. Sized by the caller (engines.ts) to the model's context.
 export function formatRelated(callers: OutsideCaller[]): string {
   if (!callers.length) return "";
   const repos = [...new Set(callers.map((c) => c.repo || ""))];
@@ -140,13 +123,8 @@ export function formatRelated(callers: OutsideCaller[]): string {
     "These repositories depend on symbols this pull request changes. Flag changes that break them (signatures, return shapes, removed exports, thrown errors):\n" +
     callers.map((c) => `- [${c.repo}] ${c.file}${c.line ? `:${c.line}` : ""} uses '${c.symbol}': \`${c.snippet}\``).join("\n");
 }
-// </search>
 
 // <render>
-// What one viewer sees of a review's related-repository context. `visible` is the viewer's repositories (null: every
-// repository). Callers in repositories the viewer cannot see are dropped and counted in relatedHidden; their
-// per-repository rows go too. The prompt block never leaves the server.
-// Whether this viewer may open every related repository whose code went into the review.
 export const seesRelated = (o: OutsideImpact | null | undefined, visible: string[] | null): boolean => !visible || [...(o?.related || []), ...(o?.relatedCallers || [])].every((x) => !!x.repo && visible.includes(x.repo));
 export function forViewer<R extends { outsideDiffImpact?: OutsideImpact | null; transcript?: AgentEntry[] }>(full: R, visible: string[] | null): R {
   const o = full?.outsideDiffImpact;
@@ -159,7 +137,6 @@ export function forViewer<R extends { outsideDiffImpact?: OutsideImpact | null; 
   const hidden = (o.related || []).filter((r) => !can.has(r.repo)).reduce((n, r) => n + r.callers, 0);
   return { ...record, outsideDiffImpact: { ...rest, relatedCallers: shown, related: (o.related || []).filter((r) => can.has(r.repo)), relatedHidden: hidden } };
 }
-// A PR comment's audience is whoever can read the pull request, not CodeOtter's accounts: totals only, no names.
 export const relatedCount = (o: OutsideImpact | null | undefined): { usages: number; repos: number } => {
   const hit = (o?.related || []).filter((r) => r.callers > 0);
   return { usages: hit.reduce((n, r) => n + r.callers, 0), repos: hit.length };

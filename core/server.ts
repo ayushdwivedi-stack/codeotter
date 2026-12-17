@@ -1,5 +1,4 @@
-// CodeOtter backend. `node core/server.ts` then open http://localhost:4747. Startup, the HTTP server (Hono, routes in
-// app.ts and routes/) and the services the TUI imports.
+// Backend entry point.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -24,8 +23,6 @@ import { app } from "./app.ts";
 import { DIST } from "./routes/site.ts";
 import { isRecord } from "./routes/middleware.ts";
 
-// Signals stop the sidecars whether or not PocketBase was auto-started (that path adds its own handler). Without this a
-// docker stop or Ctrl-C leaves laya / llama-server / python holding their ports and the next start reports "runtime exited".
 if (IS_SERVER) {
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { stopSidecars(); process.exit(); });
   process.on("unhandledRejection", (e) => console.error("[unhandledRejection]", (e instanceof Error && e.stack) || e));
@@ -75,8 +72,6 @@ for (const [id, f] of Object.entries(FORGES)) {
 }
 }
 
-// Local operator interface: same storage credentials and models as this installation.
-// Web callers still go through gate(); no HTTP authentication is bypassed or changed.
 export async function repositoryBoard(org = "") {
   await initializeCore();
   if (org && !OWNER_RE.test(org)) throw new Error("Bad organization");
@@ -96,9 +91,6 @@ export async function repositoryReview(repo: string, pr: string, force = false) 
   if (!(await repos()).includes(repo) || parsePrUrl(pr)?.repo !== repo) throw new Error("Pull request is outside the connected repository");
   return startOrPollReview(pr, force, repo, "", false);
 }
-// Local diff review for the CLI, TUI and MCP server: the same engines and rules as a pull request review. A configured
-// System One model owns every score and gate; the language model is asked for scores only when there is none, and no
-// gates are reported without System One. `llm` (provider, model, baseUrl, apiKey) overrides the saved language model.
 export type LocalFile = { path: string; additions: number; deletions: number; [k: string]: unknown };
 export type LocalReview = {
   title?: string; body?: string; diff: string; files: LocalFile[];
@@ -106,9 +98,6 @@ export type LocalReview = {
   llm?: { provider?: string; model?: string; baseUrl?: string; apiKey?: string; keyEnv?: string } | null;
   onProgress?: Parameters<typeof judge>[7]; signal?: AbortSignal | null;
 };
-// What to tell the caller when no engine is ready, in the words of how it chose its model. With flags the CLI always names a
-// model, so the key is what is missing. Without flags or saved settings (the npm CLI, the stdio MCP server) the model comes from
-// LLM_* in $CODEOTTER_HOME/.env. Server mode and saved settings keep the Settings text. Names variables and a path, never a value.
 function noModelMessage(llm: LocalReview["llm"], provider: string, saved: LlmConfig): string {
   if (llm?.model) return llm.keyEnv ? `No API key for ${provider}: set ${llm.keyEnv} or pass --key` : `No API key for ${provider}: pass --key`;
   if (IS_SERVER || saved.source === "settings") return "No model configured: open Settings / Model provider, or pass --provider and --model";
@@ -133,7 +122,7 @@ export async function reviewDiff({ title = "Local changes", body = "", diff, fil
     llmReady ? judge(pr, diff, c, rc, g, !s1.enabled, null, onProgress) : null,
   ]);
   const raw = typed ? typed.scores : narrative ? { ...narrative.scores, blast_radius: narrative.blastRadius } : null;
-  if (!raw) throw new Error("No model configured"); // unreachable: one engine is ready (checked above)
+  if (!raw) throw new Error("No model configured");
   const { blast_radius, ...scores } = raw;
   const gates = typed?.gates || [];
   const bad = gates.some((x) => x.id === "security" && !x.pass) || scores.quality < 40;
@@ -161,7 +150,7 @@ if (IS_SERVER) {
     syncForwarders().catch((e) => console.warn(`[forwarder] ${e.message}`));
     redeliverGitHubFailures().catch((e) => console.warn(`[webhook github] redelivery: ${e.message}`));
   });
-  server.setTimeout(0); // Node cuts requests at 300 s by default; a cold local sidecar plus a long review can take longer
+  server.setTimeout(0);
   server.on("error", (e) => {
     console.error(e.code === "EADDRINUSE" ? `Port ${PORT} is already in use (set PORT to pick another)` : `Cannot listen on ${PORT}: ${e.message}`);
     process.exit(1);

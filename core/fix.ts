@@ -1,8 +1,4 @@
-// "Fix with AI": self-contained prompts that hand review findings to a coding agent (Claude Code, Codex, Cursor, Copilot
-// agent), and the /fix comment command, which asks the language model for a patch, checks it applies to the PR head in
-// memory, and posts it as committable suggestions. Nothing is ever pushed to the pull request's branch: /fix stacked
-// commits the stored review's suggested changes to a separate codeotter/fix-<pr>-<sha> branch and opens a pull request
-// into the PR's head branch.
+// Fix with AI prompts and the /fix command.
 import { store } from "./store.ts";
 import { createPrComment, forgeOf, githubStacked, isForgeRepo, readPr } from "./git.ts";
 import { audit, orgOfRepo } from "./audit.ts";
@@ -14,23 +10,19 @@ import type { PullRequest } from "./context.ts";
 import type { Finding } from "./engines.ts";
 import type { FixFile, StackedOps } from "./forges.ts";
 
-// What a prompt needs to know about the pull request; `guide` is the detected guide file(s), e.g. "AGENTS.md + CLAUDE.md".
 export interface PromptPr { url: string; number: number; title?: string; headRefName?: string; baseRefName?: string }
 export interface PromptContext { repo: string; pr: PromptPr; guide?: string | null }
 export interface AgentPrompts { all: string; findings: string[] }
 
 // <agent-prompts>
 const HUNK_LINES = 40;
-// A code fence longer than any backtick run inside, so prompt text can never close it early.
 const fence = (text: string, lang = "") => {
   const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${ticks}${lang}\n${text.replace(/\r?\n$/, "")}\n${ticks}`;
 };
-// Repository ids carry an internal provider prefix (forgejo~owner/name); people and agents know the plain name.
 const plainRepo = (repo: string) => repo.replace(/^[a-z]+~/, "");
 const flat = (x: unknown, max: number) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
-// The hunk of `diff` that shows `line` of `file` (new-file numbering), cut to a window around that line.
 export function hunkAt(diff: string, file: string, line = 0): string {
   if (!diff || !file) return "";
   const hunks: { header: string; body: string[]; start: number }[] = [];
@@ -45,7 +37,6 @@ export function hunkAt(diff: string, file: string, line = 0): string {
     if (hunks.length && /^[ +\-\\]/.test(l)) hunks.at(-1)!.body.push(l.replace(/\r$/, ""));
   }
   if (!hunks.length) return "";
-  // new-file line number of each body line (removed lines take the number of the next new line)
   const numbered = hunks.map((h) => {
     let n = h.start;
     return { ...h, nums: h.body.map((l) => (l.startsWith("-") || l.startsWith("\\") ? n : n++)) };
@@ -61,7 +52,6 @@ export function hunkAt(diff: string, file: string, line = 0): string {
   return [hit.header, ...hit.body.slice(from, to)].join("\n").slice(0, 6000);
 }
 
-// One finding as a prompt section: where, what, the code at that spot and the suggested replacement, if any.
 function findingSection(raw: Finding, heading: string): string {
   const f = deriveSuggestionFromDetail(raw, "");
   const where = `${f.file}${f.line ? `:L${f.startLine ? `${f.startLine}-` : ""}${f.line}` : ""}`;
@@ -90,22 +80,17 @@ const STEPS = [
   "3. Run the relevant tests and linters. Add a test when the problem is testable.",
   "4. Summarise what you changed per finding.",
 ];
-// One finding as a self-contained agent prompt.
 export function findingPrompt(ctx: PromptContext, f: Finding): string {
   return [...promptHeader(ctx, "one finding"), "", findingSection(f, "Finding"), "", ...STEPS].join("\n");
 }
-// Every given finding in one prompt, numbered.
 export function allFindingsPrompt(ctx: PromptContext, findings: Finding[]): string {
   if (!findings.length) return "";
   return [...promptHeader(ctx, `${findings.length} finding${findings.length === 1 ? "" : "s"}`), "", ...findings.flatMap((f, i) => [findingSection(f, `${i + 1}.`), ""]), ...STEPS].join("\n");
 }
-// The prompt as a collapsed block in a posted comment. HTML comments are broken up so a hunk cannot forge CodeOtter's
-// comment markers.
 export function promptDetails(prompt: string): string {
   if (!prompt) return "";
   return ["<details>", "<summary>🤖 Prompt for AI agents</summary>", "", fence(prompt.replace(/<!--/g, "<!-​-"), "text"), "", "</details>"].join("\n");
 }
-// A review's prompts for the review page: one per finding (by index; empty for dismissed ones) and one for all open ones.
 export function reviewPrompts(r: { pr: PromptPr; guide?: string | null; review?: { findings?: Finding[] } }, repo: string): AgentPrompts {
   const findings = Array.isArray(r.review?.findings) ? r.review.findings : [];
   const ctx: PromptContext = { repo, pr: r.pr, guide: r.guide };
@@ -114,14 +99,10 @@ export function reviewPrompts(r: { pr: PromptPr; guide?: string | null; review?:
 // </agent-prompts>
 
 // <fix-patch>
-// A unified diff from a model, applied to the head files in memory. Each hunk must match the file exactly (trailing
-// whitespace aside), at its stated line or within FUZZ lines of it, and hunks in one file must not overlap; a hunk that
-// does not is rejected, never guessed at. Accepted hunks become line-range replacements: committable suggestions.
 export interface PatchHunk { file: string; oldStart: number; lines: string[] }
 export interface Replacement { file: string; startLine: number; endLine: number; text: string }
 const FUZZ = 100;
 
-// The diff inside the model's answer: a ```diff fence if there is one, else everything from the first file header.
 export function extractPatch(out: string): string {
   const fenced = out.match(/```(?:diff|patch)[^\n]*\n([\s\S]*?)```/);
   if (fenced) return fenced[1];
@@ -135,7 +116,6 @@ export function parsePatch(patch: string): PatchHunk[] {
   const all = patch.split("\n").map((l) => l.replace(/\r$/, ""));
   for (const [i, l] of all.entries()) {
     if (l.startsWith("diff --git")) { cur = null; continue; }
-    // a file header is "--- old" directly followed by "+++ new"; "--- x" inside a hunk is a removed "-- x" line
     if (l.startsWith("--- ") && all[i + 1]?.startsWith("+++ ")) { cur = null; continue; }
     if (l.startsWith("+++ ") && all[i - 1]?.startsWith("--- ")) {
       const p = l.slice(4).trim().split("\t")[0];
@@ -150,16 +130,14 @@ export function parsePatch(patch: string): PatchHunk[] {
       continue;
     }
     if (!cur) continue;
-    if (l.startsWith("\\")) continue; // "\ No newline at end of file"
-    if (l === "") cur.lines.push(" "); // models drop the space of an empty context line
+    if (l.startsWith("\\")) continue;
+    if (l === "") cur.lines.push(" ");
     else if (/^[ +-]/.test(l)) cur.lines.push(l);
     else cur = null;
   }
-  // trailing blank lines are separators, not context
   for (const h of hunks) while (h.lines.length && h.lines.at(-1) === " ") h.lines.pop();
   return hunks;
 }
-// 0-based index where the hunk's old lines sit in `fileLines`, or -1.
 export function locateHunk(fileLines: string[], h: PatchHunk): number {
   const old = h.lines.filter((l) => l[0] !== "+").map((l) => l.slice(1).trimEnd());
   if (!old.length) return -1;
@@ -171,8 +149,6 @@ export function locateHunk(fileLines: string[], h: PatchHunk): number {
   }
   return -1;
 }
-// One validated hunk -> the smallest line-range replacement covering its changes. A pure insertion or deletion takes
-// in a neighbouring context line, since a suggestion replaces at least one line with at least one line.
 export function hunkReplacement(fileLines: string[], h: PatchHunk): Replacement | string {
   const at = locateHunk(fileLines, h);
   if (at < 0) return `${h.file}: hunk at line ${h.oldStart} does not match the head`;
@@ -192,7 +168,6 @@ export function hunkReplacement(fileLines: string[], h: PatchHunk): Replacement 
   if (text.includes("```")) return `${h.file}: replacement at line ${startLine} contains a code fence`;
   return { file: h.file, startLine, endLine, text };
 }
-// The whole patch against the head files: replacements that apply, and why the rest did not.
 export function patchReplacements(patch: string, files: Map<string, string>): { ok: Replacement[]; rejected: string[] } {
   const ok: Replacement[] = [];
   const rejected: string[] = [];
@@ -211,7 +186,6 @@ export function patchReplacements(patch: string, files: Map<string, string>): { 
 // </fix-patch>
 
 // <fix-command>
-// The findings /fix works on, numbered as the posted review numbers them: open, not nits.
 export const openFindings = (findings: Finding[] | undefined): Finding[] => (Array.isArray(findings) ? findings : []).filter((f) => f && !f.dismissed && f.severity !== "nit" && f.file);
 const numberedLines = (text: string, line: number, around = 40) => {
   const lines = text.split("\n");
@@ -219,7 +193,6 @@ const numberedLines = (text: string, line: number, around = 40) => {
   const to = Math.min(lines.length, (line || 1) + around);
   return lines.slice(from - 1, to).map((l, i) => `${String(from + i).padStart(5)}| ${l.replace(/\r$/, "")}`).join("\n");
 };
-// /fix (all open findings) or /fix <n>: one model call for a patch, checked against the head, posted as suggestions.
 export async function fixFindings(prUrl: string, repo: string, arg = ""): Promise<string> {
   const { urlGuess, spec } = await resolvePr(prUrl, repo);
   const saved = await store.get(urlGuess);
@@ -251,7 +224,6 @@ ${numberedLines(files.get(d.file)!, d.line || 0)}`;
   const { ok, rejected } = patchReplacements(extractPatch(out), files);
   const sha = (pr.headRefOid || "").slice(0, 7);
   if (!ok.length) throw new Error(`the patch from ${c.provider}/${c.model} did not apply to ${sha || "the head"}${rejected.length ? ` (${rejected.slice(0, 3).join("; ")})` : ""}`);
-  // each replacement is credited to the nearest finding in its file
   const suggestions: Finding[] = ok.map((r) => {
     const near = usable.filter((t) => t.f.file === r.file).sort((x, y) => Math.abs((x.f.line || 0) - r.endLine) - Math.abs((y.f.line || 0) - r.endLine))[0];
     return { file: r.file, line: r.endLine, ...(r.startLine < r.endLine ? { startLine: r.startLine } : {}), severity: near.f.severity, title: `Fix for finding ${near.n}: ${flat(near.f.title, 200)}`, detail: "", suggestion: r.text };
@@ -262,10 +234,6 @@ ${numberedLines(files.get(d.file)!, d.line || 0)}`;
 // </fix-command>
 
 // <fix-stacked-plan>
-// The stored review's suggested replacements (model output: startLine..line of the reviewed commit become `suggestion`)
-// applied to the head files. Each replacement is located in the head by its old lines plus STACK_CONTEXT..1 lines of
-// context on each side, from the file at the reviewed commit; one that no longer matches, is already in, or overlaps an
-// earlier one is skipped with the reason. Nothing is guessed.
 export interface StackTarget { n: number; f: Finding }
 export interface StackPlan { files: FixFile[]; applied: StackTarget[]; skipped: (StackTarget & { why: string })[] }
 const STACK_CONTEXT = 3;
@@ -286,7 +254,6 @@ export function planStackedFix(targets: StackTarget[], reviewed: Map<string, str
     const next = d.suggestion.split("\n");
     if (old.slice(start - 1, end).join("\n").trimEnd() === next.join("\n").trimEnd()) { skipped.push({ ...t, why: "already applied" }); continue; }
     const headLines = splitLines(now);
-    // the widest context that still matches, down to one line on each side (a change next door narrows it)
     const find = (body: string[]) => {
       for (let n = STACK_CONTEXT; n >= 1; n--) {
         const lo = Math.max(0, start - 1 - n), hi = Math.min(old.length, end + n);
@@ -307,7 +274,7 @@ export function planStackedFix(targets: StackTarget[], reviewed: Map<string, str
     applied.push(t);
   }
   const files: FixFile[] = [...edits].map(([path, list]) => {
-    const text = head.get(path)!; // edits only exist for files read at the head
+    const text = head.get(path)!;
     const crlf = text.includes("\r\n");
     const out = splitLines(text);
     for (const e of [...list].sort((a, b) => b.from - a.from)) out.splice(e.from, e.to - e.from, ...e.text);
@@ -318,9 +285,6 @@ export function planStackedFix(targets: StackTarget[], reviewed: Map<string, str
 // </fix-stacked-plan>
 
 // <fix-stacked>
-// /fix stacked and the review page's "Open fix PR": the stored review's suggested changes that still apply, committed on
-// a fix branch from the PR's head commit, in a pull request into the PR's head branch; a re-run updates that pull request.
-// Same-repository PRs only: a fork's branch is not CodeOtter's to write to, and the fix PR's base must be in this repository.
 const md = (x: unknown, max: number) => flat(x, max).replace(/<!--/g, "<!-​-").replace(/(^|[^\w`])@(?=[\w-])/g, "$1@​").replace(/`/g, "'");
 const stackedOpsOf = (repo: string): StackedOps => (isForgeRepo(repo) ? forgeOf(repo).stacked : githubStacked);
 const findingAt = (f: Finding) => {

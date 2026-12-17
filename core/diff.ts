@@ -1,4 +1,4 @@
-// Diff parsing, dynamic context, compression, hunks and blast radius.
+// Diff parsing, context, compression and blast radius.
 import { execFileSync } from "node:child_process";
 import { REPO_RE } from "./config.ts";
 import { ghAsync, isForgeRepo } from "./git.ts";
@@ -6,26 +6,19 @@ import type { Finding } from "./engines.ts";
 import type { PrFile } from "./forges.ts";
 import { isTestFile } from "./test-files.ts";
 
-// A changed file as gh (and the forge adapters) list it on a pull request.
 export type ChangedFile = PrFile;
-// `repo` is set on callers found in a related repository (core/related.ts); same-repository callers have none.
 export interface OutsideCaller { symbol: string; file: string; line: number; snippet: string; repo?: string; }
-// Related-repository search outcome, one per related repository (core/related.ts).
 export type RelatedStatus = "ok" | "unsupported" | "failed" | "timeout" | "skipped";
 export interface RelatedRepoResult { repo: string; status: RelatedStatus; callers: number; files: number; cached?: boolean; error?: string; }
 export interface OutsideImpact {
   symbols: string[]; callers: OutsideCaller[]; outsideCallers: number; uniqueFiles: number; formatted: string;
-  // Context from related repositories (Repository settings): callers by repository, their prompt block, and how many
-  // callers the viewer may not see (set at render time, never stored).
   related?: RelatedRepoResult[]; relatedCallers?: OutsideCaller[]; relatedFormatted?: string; relatedHidden?: number;
 }
 export interface BlastRadius { score: number; files: number; lines: number; dirs: number; hotspots: string[]; testFiles: number; outsideCallers: number; outsideFiles: number; relatedCallers?: number; relatedRepos?: number; }
-// parseDiff: a hunk header with its body lines, and a file as header lines and hunks in order.
 export interface DiffHunk { old: number; oldN: number; new: number; newN: number; heading: string; lines: string[]; }
 export interface ParsedDiffFile { file: string; parts: (string | DiffHunk)[]; }
 export interface DiffContextStats { extended: number; added: number; trimmed: number; }
 export interface CompressedDiff { diff: string; compressed: boolean; omitted: string[]; partial?: string[]; deleted: string[]; deletionHunks: number; }
-// splitHunks: one hunk of one file, as CodeReviewer reads it.
 export interface Hunk { file: string; header: string; diff: string; }
 
 export const HOTSPOTS: [string, RegExp][] = [
@@ -38,10 +31,7 @@ export const HOTSPOTS: [string, RegExp][] = [
   ["CI / deploy", /\.github\/|railway\.json|Dockerfile|docker-compose|\.gitlab-ci/],
 ];
 
-// A changed line that declares a symbol other code can import: export/pub/public, a capitalised Go func, or a
-// top-level Python def without a leading underscore.
 const EXPORTED_RE = /^(?:\s*(?:export|pub(?:\([^)]*\))?|public)\s|\s*func\s+(?:\([^)]+\)\s*)?[A-Z]|def\s+[a-zA-Z])/;
-// Symbols declared on changed lines; `exportedOnly` keeps those declared on an exported line.
 export function extractChangedSymbols(diff: string, exportedOnly = false): string[] {
   const symbols = new Set<string>();
   const defRegexes = [
@@ -77,11 +67,9 @@ export function extractChangedSymbols(diff: string, exportedOnly = false): strin
   return [...symbols].slice(0, 15);
 }
 
-// `cwd`: a checkout of the pull request's repository. Without one (every remote PR) nothing greps the local disk, which
-// is CodeOtter's own directory, and callers come from GitHub code search.
+/** `cwd` is a checkout of the pull request's own repository. */
 export async function sliceOutsideDiffImpact(repo: string, diff: string, changedFiles: string[] = [], cwd?: string): Promise<OutsideImpact> {
   const symbols = extractChangedSymbols(diff);
-  // The working directory is CodeOtter, not a checkout of a remote Forgejo/Gitea PR.
   if (isForgeRepo(repo)) return { symbols, callers: [], outsideCallers: 0, uniqueFiles: 0, formatted: "" };
   if (!symbols.length) return { symbols: [], callers: [], outsideCallers: 0, uniqueFiles: 0, formatted: "" };
 
@@ -90,7 +78,6 @@ export async function sliceOutsideDiffImpact(repo: string, diff: string, changed
   const excludeArgs = changedFiles.flatMap((f) => [":!" + f, ":!" + f.replace(/\\/g, "/")]);
   const skip = (f: string): boolean => changedSet.has(f) || NON_CODE_RE.test(f) || /(^|\/)(LICEN[CS]E|COPYING|NOTICE)[^/]*$/i.test(f);
 
-  // 1. Local git grep in the checkout (instant, zero-network)
   for (const sym of cwd ? symbols : []) {
     try {
       const raw = execFileSync("git", ["grep", "-n", "-w", sym, "--", ".", ...excludeArgs], {
@@ -116,7 +103,6 @@ export async function sliceOutsideDiffImpact(repo: string, diff: string, changed
     if (callers.length >= 12) break;
   }
 
-  // 2. Remote GitHub code search fallback if no local git hits: only code files whose matched text calls `sym(`.
   if (callers.length === 0 && repo && REPO_RE.test(repo)) {
     for (const sym of symbols.slice(0, 3)) {
       try {
@@ -144,22 +130,17 @@ export async function sliceOutsideDiffImpact(repo: string, diff: string, changed
   return { symbols, callers, outsideCallers: callers.length, uniqueFiles: uniqueFiles.size, formatted };
 }
 
-// `related`: callers found in related repositories (and in how many of them), weighted like outside callers.
 export function blastRadius(files: ChangedFile[], outsideCallers = 0, outsideFiles = 0, related: { callers: number; repos: number } = { callers: 0, repos: 0 }): BlastRadius {
   const lines = files.reduce((n, f) => n + f.additions + f.deletions, 0);
   const dirs = new Set(files.map((f) => f.path.split("/").slice(0, 3).join("/")));
   const hot = HOTSPOTS.filter(([, re]) => files.some((f) => re.test(f.path))).map(([n]) => n);
   const tests = files.filter((f) => isTestFile(f.path)).length;
-  // Upgraded with real outside-diff call-graph fan-out (Smart Context impact slicing)
   const callerImpact = Math.min(25, outsideCallers * 4 + outsideFiles * 2 + related.callers * 3 + related.repos * 4);
   const score = Math.min(100, Math.min(30, files.length * 2.5) + Math.min(25, lines / 30) + Math.min(25, hot.length * 10) + callerImpact);
   return { score: Math.round(score), files: files.length, lines, dirs: dirs.size, hotspots: hot, testFiles: tests, outsideCallers, outsideFiles, ...(related.callers ? { relatedCallers: related.callers, relatedRepos: related.repos } : {}) };
 }
 
 // <dynamic-context>
-// Git gives every hunk 3 fixed context lines on each side. A reviewer needs the enclosing declaration above a change and
-// little below it, so code hunks are extended upward to the nearest declaration (at most `before` lines, read from the
-// head file) and trailing context is cut to `after` lines. Lines already shown by the previous hunk are never repeated.
 const DECL_RES = [
   /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b\s*\*?\s*([\w$]*)\s*\(/,
   /^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[\w$]+\s*=>)/,
@@ -176,7 +157,6 @@ function declName(line: string | undefined): string | null {
   }
   return null;
 }
-// Unified diff -> [{ file, parts: [line | { old, oldN, new, newN, heading, lines }] }], CRLF normalised.
 export function parseDiff(diff: string): ParsedDiffFile[] {
   const files: ParsedDiffFile[] = [];
   let f: ParsedDiffFile | null = null;
@@ -197,11 +177,9 @@ const leadHasDecl = (h: DiffHunk): boolean => {
   const first = h.lines.findIndex((l) => l[0] === "+" || l[0] === "-");
   return h.lines.slice(0, first < 0 ? h.lines.length : first).some((l) => declName(l.slice(1)));
 };
-// Files whose hunks would gain from upward extension: code, not new, and no declaration in the leading context.
 export const dynamicContextFiles = (parsed: ParsedDiffFile[]): string[] => [...new Set(parsed
   .filter((f) => f.file && !NON_CODE_RE.test(f.file) && f.parts.some((p) => typeof p === "object" && p.new > 1 && p.oldN > 0 && !leadHasDecl(p)))
   .map((f) => f.file))];
-// `sources` maps path -> head file text. Returns the rewritten diff and counts.
 export function extendDiffContext(diff: string, sources: Map<string, string> = new Map(), { before = 16, after = 1 }: { before?: number; after?: number } = {}): { diff: string; stats: DiffContextStats } {
   const parsed = parseDiff(diff);
   const stats: DiffContextStats = { extended: 0, added: 0, trimmed: 0 };
@@ -222,7 +200,6 @@ export function extendDiffContext(diff: string, sources: Map<string, string> = n
           lines = lines.slice(0, lines.length - cut);
           oldN -= cut; newN -= cut; stats.trimmed += cut;
         }
-        // Only extend when the hunk's first context line matches the fetched file, so a stale ref never invents lines.
         if (text && before > 0 && start > 1 && oldN > 0 && !leadHasDecl(p) && (lines[0]?.[0] !== " " || lines[0].slice(1) === text[start - 1])) {
           for (let j = start - 2; j >= Math.max(lastShown, start - 1 - before); j--) {
             if (!declName(text[j])) continue;
@@ -243,10 +220,6 @@ export function extendDiffContext(diff: string, sources: Map<string, string> = n
 // </dynamic-context>
 
 // <diff-compression>
-// A diff over budget is not cut at a character count. Files are ranked (main language first, then other code, then
-// docs and config, then lockfiles and generated output), largest first within a rank, and added whole until the budget
-// runs out; a file too big to fit shows its leading hunks, and files that do not fit at all are still named. Only when over budget, hunks that only delete lines are dropped and
-// deleted files are listed by name.
 const GENERATED_RE = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|poetry\.lock|composer\.lock|Gemfile\.lock)$|\.(lock|min\.js|min\.css|map|snap)$|(^|\/)(dist|build|vendor|node_modules)\//i;
 const extOf = (p: string): string => (p.match(/\.([\w]+)$/) || [])[1]?.toLowerCase() || "";
 export function compressDiff(diff: string, maxChars: number): CompressedDiff {
@@ -275,7 +248,6 @@ export function compressDiff(diff: string, maxChars: number): CompressedDiff {
   const main = [...weight].sort((a, b) => b[1] - a[1])[0]?.[0];
   const rank = (e: Entry): number => GENERATED_RE.test(e.name) ? 3 : NON_CODE_RE.test(e.name) ? 2 : extOf(e.name) === main ? 0 : 1;
   entries.sort((a, b) => rank(a) - rank(b) || b.text.length - a.text.length);
-  // Room for the trailing file lists, bounded so they never crowd out the code.
   const listRoom = Math.min(Math.floor(maxChars * 0.15), 120 + 60 * (entries.length + deleted.length));
   const budget = maxChars - listRoom;
   const shown: string[] = [];
@@ -284,7 +256,6 @@ export function compressDiff(diff: string, maxChars: number): CompressedDiff {
   const partial: string[] = [];
   for (const e of entries) {
     if (used + e.text.length + 1 <= budget) { shown.push(e.text); used += e.text.length + 1; continue; }
-    // Too big to fit whole: its leading hunks, up to half the budget, so one file cannot take all of it.
     const room = Math.min(budget - used, Math.floor(budget / 2)) - e.head.length - 80;
     let part = "";
     let n = 0;
@@ -293,7 +264,6 @@ export function compressDiff(diff: string, maxChars: number): CompressedDiff {
     const text = `${e.head}${part}\n(${e.blocks.length - n} more hunk(s) in ${e.name} not shown)`;
     shown.push(text); used += text.length + 1; partial.push(e.name);
   }
-  // A single hunk larger than the whole budget still shows its start rather than nothing.
   if (!shown.length && omitted.length) { const e = omitted.shift()!; shown.push(`${e.text.slice(0, budget)}\n(${e.name} cut at the diff budget)`); }
   let tail = "";
   if (deleted.length) tail += `\n\nDeleted files:\n${deleted.join("\n")}`;
@@ -305,8 +275,6 @@ export function compressDiff(diff: string, maxChars: number): CompressedDiff {
 // </diff-compression>
 
 // <accepted>
-// A suggestion counts as accepted when its code (compared line by line, ignoring indentation and blank lines) is in the
-// file at the new head and was not at the previously reviewed commit. Both file versions are required.
 const codeKey = (s: string | undefined): string => String(s || "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
 export function acceptedSuggestions(findings: Finding[] | null | undefined, before: Map<string, string>, after: Map<string, string>): string[] {
   return (findings || [])
@@ -320,7 +288,6 @@ export function acceptedSuggestions(findings: Finding[] | null | undefined, befo
 }
 // </accepted>
 
-// Unified diff -> [{ file, header, diff }] hunks, largest first, capped. CodeReviewer reads one hunk at a time (512 tokens).
 export function splitHunks(diff: string, maxHunks = 40, maxChars = 2000): Hunk[] {
   const out: Hunk[] = [];
   let file = "";

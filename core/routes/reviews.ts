@@ -1,6 +1,4 @@
-// Reviews, home, learnings, PR tools, inline suggestions, triage and scores. Mounted at /api, next to other modules' /api
-// routes, so each route carries its own gate("review") (a .use() here would gate all of /api). Then every route is scoped
-// to the active organization and to the repositories the viewer may see.
+// Review, home, triage and pull request tool routes.
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -31,18 +29,14 @@ import type { Env } from "./middleware.ts";
 
 export const reviews = new Hono<Env>();
 const review = gate("review");
-// A URL already validated (validPrUrl or resolvePr) parsed: owner/name and number.
 const parsed = (url: string | null) => {
   const p = url ? parsePrUrl(url) : null;
   if (!p?.repo) throw new Error("Invalid pull request URL");
   return { repo: p.repo, number: p.number };
 };
-// A posted finding's severity from the request ("low" when it is not one of ours).
 const SEVERITIES: readonly Severity[] = ["high", "medium", "low", "nit"];
 const severityOf = (v: unknown): Severity => SEVERITIES.find((x) => x === v) || "low";
-// A review as this viewer may see it: related-repository context only from repositories the viewer can see.
 const shownTo = async <R extends Parameters<typeof forViewer>[0]>(g: Viewer, r: R): Promise<R> => (r ? forViewer(r, seesAll(g) ? null : await visibleRepos(g)) : r);
-// A review whose findings a learning can mark dismissed.
 type Dismissable = { review?: { findings?: { file?: string; title?: string; dismissed?: boolean }[] } };
 
 reviews.get("/reviews", review, async (c) => {
@@ -55,7 +49,6 @@ reviews.get("/reviews", review, async (c) => {
   const onboardingNeeded = seesAll(g) && !onboardingComplete && rs.length === 0;
   const reviewed = (await store.all()).filter((r) => (!org || repoOf(r.pr).startsWith(`${org}/`)) && (seesAll(g) || rs.includes(repoOf(r.pr)))).map(withoutTranscript);
   const open = (await Promise.all(scoped.map((r) => openPrs(r)))).flat();
-  // the sidebar's alert: open pull requests overdue or at risk against the review SLA
   const sla = slaCounts(open, await queueInputs([]));
   return c.json({ repo: scoped[0] || "", repos: rs, onboardingNeeded, forgejoUrl: FORGES.forgejo.url, forgeUrls: Object.fromEntries(Object.entries(FORGES).map(([id, f]) => [id, f.url])), model: `${conf.provider}/${conf.model}`, baseUrl: seesAll(g) ? conf.baseUrl : "", store: PB_URL ? "pocketbase" : "files", update: availableUpdate(), settingsPages: await settingsPages(g.user), reviewed, open, sla });
 });
@@ -66,11 +59,8 @@ reviews.get("/home", review, async (c) => {
   return c.json(await homeData(org, c.get("viewer"), reviewerParam(c.req.query("reviewer"))));
 });
 
-// ?org=: the ranked Review next queue of the viewer's repositories in the organization (also a Home section);
-// ?reviewer=: only pull requests waiting on that reviewer's request (review-next.ts NO_REVIEWER: those with none).
 reviews.get("/review-next", review, async (c) => c.json(await reviewNext(requestOrg(c.req.query("org")), c.get("viewer"), reviewerParam(c.req.query("reviewer")))));
 
-// ?org= and ?days= (7, 30 or 90): the Analytics report, scoped like Home.
 reviews.get("/analytics", review, async (c) => c.json(await analyticsData(requestOrg(c.req.query("org")), periodOf(c.req.query("days")), c.get("viewer"))));
 
 reviews.post("/learnings", review, async (c) => {
@@ -157,7 +147,6 @@ reviews.post("/review-suggestions", review, async (c) => {
   let target: InlineTarget | null = stored || active;
   if (!target) {
     target = {
-      // only url and number: postInlineSuggestionsOnPr reads nothing else of a PR it has no stored review for
       pr: { url: prUrl, number: prNum },
       headSha: String(body.headSha || ""),
       review: {
@@ -199,7 +188,7 @@ reviews.post("/review-suggestions", review, async (c) => {
       ? `inline suggestion (${resInfo.comments[0].path}:L${resInfo.comments[0].line})`
       : `inline suggestions (${resInfo.posted})`;
     const nextPosted = [...new Set([...(stored.commentsPosted || []), tag])];
-    const updated = { ...stored, commentsPosted: nextPosted, review: stored.review }; // target is stored here (findings updated in place)
+    const updated = { ...stored, commentsPosted: nextPosted, review: stored.review };
     await store.put(updated);
     const live = activeReviews.get(prUrl);
     if (live) live.state = updated;
@@ -207,7 +196,6 @@ reviews.post("/review-suggestions", review, async (c) => {
   return c.json({ ok: true, ...resInfo });
 });
 
-// The review page's "Open fix PR": /fix stacked for one PR the viewer may see.
 reviews.post("/fix-stacked", review, async (c) => {
   const body = await jsonBody(c);
   const prUrl = String(body.prUrl || "").trim();
@@ -218,7 +206,6 @@ reviews.post("/fix-stacked", review, async (c) => {
   return c.json(await fixStacked(prUrl, repo));
 });
 
-// GET: every triage result in scope, or one PR's (?pr=). POST ?pr=: triage that PR now.
 reviews.on(["GET", "POST"], "/triage", review, async (c) => {
   const g = c.get("viewer");
   const org = requestOrg(c.req.query("org"));
@@ -236,7 +223,6 @@ reviews.on(["GET", "POST"], "/triage", review, async (c) => {
   return c.json(results[resolved.urlGuess] || null);
 });
 
-// ?pr= (URL or number), ?repo=, ?force, ?async (start or poll, with ?part=). Also serves the /score HTML page.
 export async function scoreResult(c: Context<Env>) {
   const ref = (c.req.query("pr") || "").trim();
   if (!ref) throw new Error("Missing pr");
@@ -245,7 +231,6 @@ export async function scoreResult(c: Context<Env>) {
   const resolved = await resolvePr(ref, repo);
   checkRepoScope(parsed(resolved.urlGuess).repo, requestOrg(c.req.query("org")));
   await assertRepo(c.get("viewer"), parsed(resolved.urlGuess).repo);
-  // the review page's "Copy fix prompt" actions read agentPrompts
   const g = c.get("viewer");
   const withPrompts = async (r: ReviewRecord) => ({ ...(await shownTo(g, r)), agentPrompts: reviewPrompts(r, parsed(resolved.urlGuess).repo) });
   if (c.req.path === "/api/score" && c.req.query("async") !== undefined) return c.json(await withPrompts(await startOrPollReview(ref, force, repo, c.req.query("part") || "")));
@@ -254,8 +239,6 @@ export async function scoreResult(c: Context<Env>) {
 }
 reviews.get("/score", review, scoreResult);
 
-// The review agent's transcript while a review runs, as server-sent events: every entry so far, then each update (agent.ts
-// AgentUpdate), then "done". No review running: "done" at once, the stored review has the transcript.
 reviews.get("/review-stream", review, async (c) => {
   const { urlGuess } = await resolvePr(c.req.query("pr"), c.req.query("repo") || "");
   const repo = parsed(urlGuess).repo;
@@ -264,7 +247,7 @@ reviews.get("/review-stream", review, async (c) => {
   await assertRepo(g, repo);
   const visible = seesAll(g) ? null : await visibleRepos(g);
   const active = activeReviews.get(urlGuess);
-  c.header("x-accel-buffering", "no"); // nginx would hold the events back
+  c.header("x-accel-buffering", "no");
   return streamSSE(c, async (stream) => {
     let unfollow = () => {};
     stream.onAbort(() => unfollow());

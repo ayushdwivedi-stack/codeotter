@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""Sidecar for Microsoft CodeReviewer (T5, arXiv:2203.09095) and its fine-tunes.
-
-Standard library HTTP server. Loads the checkpoint with Transformers once, then answers:
-
-  GET  /health                 -> {"status": "ok", "model": "...", "device": "cpu"}
-  POST /v1/review              -> {"comments": [{"index": i, "comment": "..."}]}
-       body: {"hunks": [{"file": "path", "diff": "<hunk body, +/-/space prefixed lines>"}], "max_new_tokens": 96}
-
-Diff encoding follows the paper's comment-generation task: each line is prefixed with <add>, <del> or <keep>,
-the source is truncated to 512 tokens, and generation starts from the <msg> token.
-
-One review runs at a time (the model is not re-entrant). A request that cannot take the lock within
-LOCK_TIMEOUT seconds gets 503; bodies over MAX_BODY bytes get 413. /health never takes the lock.
-"""
+"""Sidecar that serves Microsoft CodeReviewer over HTTP."""
 import argparse
 import json
 import sys
@@ -30,8 +17,8 @@ args = parser.parse_args()
 import torch  # noqa: E402
 from transformers import AutoTokenizer, T5ForConditionalGeneration  # noqa: E402
 
-MAX_BODY = 2 * 1024 * 1024  # 2 MB
-LOCK_TIMEOUT = 600  # seconds a request waits for the model before giving up with 503
+MAX_BODY = 2 * 1024 * 1024
+LOCK_TIMEOUT = 600
 
 device = args.device
 if device == "auto":
@@ -42,7 +29,6 @@ t0 = time.time()
 tokenizer = AutoTokenizer.from_pretrained(args.model)
 model = T5ForConditionalGeneration.from_pretrained(args.model).to(device).eval()
 SPECIAL = {k: tokenizer.convert_tokens_to_ids(k) for k in ("<add>", "<del>", "<keep>", "<msg>", "<start>", "<end>")}
-# A checkpoint without the task's special tokens maps them to <unk>; every prompt would then be garbage.
 _missing = [k for k, v in SPECIAL.items() if v is None or v == tokenizer.unk_token_id]
 if _missing:
     sys.stderr.write(
@@ -98,7 +84,7 @@ def review(hunks, max_new_tokens=96):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *a):  # quiet
+    def log_message(self, fmt, *a):
         sys.stderr.write("[codereviewer] " + (fmt % a) + "\n")
 
     def _json(self, code, obj):

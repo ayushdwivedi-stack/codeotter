@@ -1,5 +1,4 @@
-// Users may read and update only their own record, and never their own role (roles are set by the owner through
-// the app, which uses the superuser token). Nobody deletes accounts through the public API.
+// Sets the access rules on users.
 migrate(
   (app) => {
     const c = app.findCollectionByNameOrId("users");

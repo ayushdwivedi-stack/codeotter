@@ -1,20 +1,4 @@
-// Sandbox run: the admin-configured test command runs on the pull request's head in a throwaway Docker container, and
-// the result (pass/fail, exit code, failed tests, the tail of the output) is evidence for both engines.
-// This runs pull-request code, so:
-//   - commands come only from Repository settings (repoSettings[repo].sandbox, admin or owner), never from the model,
-//     the pull request's files or .codeotter.json; the model only picks which admin-listed test targets to pass, and
-//     every pick is checked against that list;
-//   - CodeOtter itself fetches the head (credentials in git's environment for that one process, redirects refused), the
-//     fetched commit must be the reviewed SHA, and the container gets the tree only: no credentials, no host
-//     environment, no Docker socket;
-//   - `docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges`, a non-root user,
-//     CPU / memory / process limits, one wall-clock limit for the whole run and an output cap. The setup command may
-//     have network only when the admin turned it on; the test command never does;
-//   - a time-out or an abort kills the container (docker rm -f) and the temp tree is always removed.
-// When CodeOtter runs in its own container, the test container is a sibling on the daemon the operator gave it
-// (bin/deploy/sandbox.yml), and the daemon cannot see CodeOtter's files. The tree then sits on a named volume both
-// mount: CodeOtter all of it, a test container only its own run's subpath.
-// Never throws from runSandbox(): a failure is a status the review page shows; nothing is made up.
+// Sandbox runs of the configured test command in Docker.
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -25,8 +9,6 @@ import { store } from "./store.ts";
 import { askModel, askSystemOne } from "./models.ts";
 import type { LlmConfig, S1Config, S1Questions } from "./models.ts";
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Settings. Stored apart from the review settings, so nothing that overrides those (.codeotter.json) can reach them.
 export interface SandboxSettings {
   enabled: boolean;
   image: string;
@@ -38,11 +20,9 @@ export interface SandboxSettings {
 }
 export const SANDBOX_DEFAULTS: SandboxSettings = { enabled: false, image: "", setup: "", setupNetwork: false, test: "", targets: [], timeoutSec: 300 };
 export const SANDBOX_TIMEOUTS = [60, 120, 300, 600, 900, 1800] as const;
-export const MAX_TARGETS = 200; // allowed list
-export const MAX_PICKED = 20; // targets one run passes
-// Fixed limits, shown on Repository settings.
+export const MAX_TARGETS = 200;
+export const MAX_PICKED = 20;
 export const LIMITS = { cpus: "2", memory: "2g", pids: 256, nofile: 1024, tmp: "512m", output: 64000 } as const;
-// registry/name[:tag][@sha256:digest]; never an option.
 export const IMAGE_RE = /^[a-z0-9][a-z0-9._/-]{0,200}(?::[\w][\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$/;
 
 const lines = (x: unknown): string[] => (Array.isArray(x) ? x.map(String) : String(x ?? "").split("\n")).map((s) => s.trim()).filter(Boolean);
@@ -65,21 +45,15 @@ export async function sandboxConfig(repo: string): Promise<SandboxSettings> {
   const rs = await store.getSetting("repoSettings");
   return normalizeSandbox(rs?.[repo]?.sandbox);
 }
-// What enabling needs besides Docker: an image and a test command.
 export const sandboxReady = (s: SandboxSettings): string => (!s.image ? "Set a valid image" : !s.test ? "Set a test command" : "");
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Child processes. Swappable for tests (setSandboxSpawn). Every child gets a minimal environment, never process.env.
 export type SpawnFn = (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess;
 let spawnFn: SpawnFn = spawn;
 export const setSandboxSpawn = (fn: SpawnFn | null): void => { spawnFn = fn || spawn; dockerCache = null; };
 const DOCKER = process.env.CODEOTTER_DOCKER || "docker";
-// Where runs check out the head. The bind mount's source is read by the Docker daemon, so in a container this is either
-// the mount point of the volume named by CODEOTTER_SANDBOX_VOLUME, or a directory mounted at the same path on both sides.
 const SANDBOX_ROOT = process.env.CODEOTTER_SANDBOX_DIR || tmpdir();
 const SANDBOX_VOLUME = process.env.CODEOTTER_SANDBOX_VOLUME || "";
 const VOLUME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,200}$/;
-// What a containerized CodeOtter (the image sets CODEOTTER_CONTAINER) lacks to start sibling containers; "" when nothing.
 export function containerSetup(env: NodeJS.ProcessEnv = process.env, hasSocket: () => boolean = () => existsSync("/var/run/docker.sock")): string {
   const volume = env.CODEOTTER_SANDBOX_VOLUME || "";
   if (volume && !VOLUME_RE.test(volume)) return "CODEOTTER_SANDBOX_VOLUME is not a volume name";
@@ -89,7 +63,6 @@ export function containerSetup(env: NodeJS.ProcessEnv = process.env, hasSocket: 
   if (!env.CODEOTTER_SANDBOX_DIR) return "CODEOTTER_SANDBOX_DIR and CODEOTTER_SANDBOX_VOLUME are not set. Compose: add sandbox.yml";
   return "";
 }
-// The docker CLI needs to find its daemon and its config, nothing else.
 export function dockerEnv(src: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const keep = ["PATH", "Path", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "XDG_RUNTIME_DIR"];
   return Object.fromEntries(keep.filter((k) => src[k] !== undefined).map((k) => [k, src[k]]));
@@ -115,7 +88,6 @@ export function exec(cmd: string, args: string[], { env, timeoutMs, signal, cap 
     const timer = setTimeout(() => kill("timedOut"), Math.max(1, timeoutMs));
     const abort = () => kill("aborted");
     signal?.addEventListener("abort", abort, { once: true });
-    // keep the tail: the end of a test run says what failed
     const take = (d: Buffer | string) => { out += String(d); if (out.length > cap) { out = out.slice(-cap); truncated = true; } };
     p.stdout?.on("data", take);
     p.stderr?.on("data", take);
@@ -124,8 +96,6 @@ export function exec(cmd: string, args: string[], { env, timeoutMs, signal, cap 
   });
 }
 
-// The daemon runs would use: reachable, new enough to mount a volume's subpath (Engine 26), and able to enforce the
-// limits (a rootless daemon without cgroup delegation only warns and drops them). Cached for a minute.
 export interface DockerStatus { ok: boolean; version: string; error: string; }
 let dockerCache: { at: number; status: Promise<DockerStatus> } | null = null;
 export function dockerStatus(): Promise<DockerStatus> {
@@ -150,9 +120,6 @@ async function checkDocker(): Promise<DockerStatus> {
   return missing.length ? no(`the daemon cannot enforce ${missing.join(", ")} limits (cgroup controllers not delegated)`) : { ok: true, version, error: "" };
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The model's pick: names from the admin's list only, exact matches, de-duplicated, at most MAX_PICKED. Anything else is
-// dropped and counted, never run.
 export function validateTargets(chosen: unknown, allowed: string[]): { targets: string[]; rejected: number } {
   const ok = new Set(allowed);
   const picked = Array.isArray(chosen) ? chosen : [];
@@ -164,7 +131,6 @@ export function validateTargets(chosen: unknown, allowed: string[]): { targets: 
   }
   return { targets, rejected };
 }
-// {"targets": [...]} anywhere in the model's answer.
 export function parseTargetChoice(text: string, allowed: string[]): { targets: string[]; rejected: number } {
   const m = /\{[\s\S]*\}/.exec(String(text || ""));
   if (!m) throw new Error("The model's test target choice was not JSON");
@@ -174,8 +140,6 @@ export function parseTargetChoice(text: string, allowed: string[]): { targets: s
   if (!Array.isArray(targets)) throw new Error("The model's test target choice had no targets list");
   return validateTargets(targets, allowed);
 }
-// Which of the admin's test targets this change needs. The language model picks from the list; without one, System One
-// answers a yes/no per target. No model, no pick: the run fails with that error.
 export async function chooseTargets(files: string[], allowed: string[], llm: LlmConfig | null, s1: S1Config | null): Promise<{ targets: string[]; rejected: number; by: string }> {
   if (!allowed.length) return { targets: [], rejected: 0, by: "" };
   const changed = files.slice(0, 200);
@@ -194,9 +158,6 @@ export async function chooseTargets(files: string[], allowed: string[], llm: Llm
   throw new Error("No model to choose test targets");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// docker run argv. `script` is the admin's command; targets go after it as "$@", so the shell never parses them.
-// `dir` is the tree: a path the daemon can read, or with `volume` a path inside that volume. Only the tree is mounted.
 export interface StepSpec { name: string; image: string; dir: string; volume?: string; script: string; args: string[]; network: boolean; user: string; }
 export function dockerRunArgs(s: StepSpec): string[] {
   if (/[,=]/.test(s.dir)) throw new Error("The sandbox directory path holds a comma or equals sign");
@@ -224,16 +185,14 @@ export function dockerRunArgs(s: StepSpec): string[] {
     "sh", ...s.args,
   ];
 }
-// The user inside the container: this process's own uid/gid (the tree is its), else nobody when it runs as root.
 export const containerUser = (): string => {
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
   const gid = typeof process.getgid === "function" ? process.getgid() : undefined;
   return uid !== undefined && uid !== 0 && gid !== undefined ? `${uid}:${gid}` : "65534:65534";
 };
 
-// Containers still running, killed on exit or by their run's time-out.
 const live = new Set<string>();
-const trees = new Set<string>(); // their temp trees: a named volume outlives this process
+const trees = new Set<string>();
 const rmOnce = (name: string): Promise<void> => new Promise((res) => {
   const t = setTimeout(res, 20000);
   const end = () => { clearTimeout(t); res(); };
@@ -243,8 +202,6 @@ const rmOnce = (name: string): Promise<void> => new Promise((res) => {
     p.on("close", end);
   } catch { end(); }
 });
-// A killed `docker run` may still have its create request in flight: remove, then once more a moment later. Resolves
-// when both are done, so a run removes its temp tree only after its container is gone.
 const removeContainer = async (name: string): Promise<void> => {
   live.delete(name);
   await rmOnce(name);
@@ -262,17 +219,9 @@ export function stopSandboxes(): void {
 }
 process.on("exit", stopSandboxes);
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Fetching the head. A source names a URL on the provider's own origin, the Authorization header for it and the ref to
-// fetch; git.ts / forges.ts build it. The header reaches git only through its environment.
 export interface FetchSource { url: string; header: string; ref: string; }
-// A ref under the namespaces the adapters name, spelled as git accepts it (git check-ref-format): none of space ~ ^ : ? *
-// [ \ or control characters, no "..", "@{", "//", component starting with "." or ending ".lock", no trailing "/" or ".".
-// Never an option or a refspec: no leading "-" or "+" and no ":". Bitbucket Cloud and Azure DevOps fetch the source
-// branch by name, so a ref may hold "#", "@", "+" or non-ASCII letters.
 export const SAFE_REF = /^refs\/(?:heads|pull|pull-requests|merge-requests)\/[^\s~^:?*[\\\x00-\x1f\x7f+-][^\s~^:?*[\\\x00-\x1f\x7f]{0,250}$/u;
 export const safeRef = (ref: string): boolean => SAFE_REF.test(ref) && !/\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)|[/.]$|\/@(?:\/|$)/.test(ref);
-// Trust settings for a self-hosted server behind a private CA reach git; nothing else from the host does.
 const TLS_ENV = ["GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR"];
 export function gitFetchEnv(src: FetchSource, home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return {
@@ -291,11 +240,8 @@ export function gitFetchEnv(src: FetchSource, home: string, base: NodeJS.Process
 }
 const GIT = process.env.CODEOTTER_GIT || "git";
 const gitSafety = ["-c", "http.followRedirects=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"];
-// Fetches one commit into `dir` (an empty directory) without checking it out, and proves it is the commit asked for. Also
-// what the review agent reads files from (repo-files.ts).
 export async function fetchCommit(src: FetchSource, sha: string, dir: string, home: string, timeoutMs: number, signal?: AbortSignal): Promise<(args: string[]) => Promise<string>> {
   if (!/^https:\/\/\S+$/.test(src.url)) throw new Error("Refusing a non-HTTPS fetch URL");
-  // credentials travel in the header only, never in the URL (git prints it and keeps it in FETCH_HEAD)
   if (/^https:\/\/[^/]*@/.test(src.url)) throw new Error("Refusing a fetch URL with credentials in it");
   if (!safeRef(src.ref)) throw new Error(`Refusing ref ${oneLine(src.ref, 80)}`);
   const env = gitFetchEnv(src, home);
@@ -318,8 +264,6 @@ async function checkout(...args: Parameters<typeof fetchCommit>): Promise<void> 
   await git(["checkout", "-q", "--detach", args[1]]);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// What a review stores and the review page shows.
 export type SandboxStatus = "running" | "passed" | "failed" | "timeout" | "error" | "skipped";
 export interface SandboxStep { step: "setup" | "test"; exitCode: number | null; ms: number; network: boolean; timedOut: boolean; }
 export interface SandboxRun {
@@ -327,12 +271,12 @@ export interface SandboxRun {
   image: string;
   sha: string;
   targets: string[];
-  rejected: number; // model picks outside the admin's list, dropped
+  rejected: number;
   chosenBy: string;
   steps: SandboxStep[];
   exitCode: number | null;
   failedTests: string[];
-  output: string; // tail, PR-produced: untrusted
+  output: string;
   truncated: boolean;
   ms: number;
   error?: string;
@@ -341,7 +285,6 @@ export const OUTPUT_KEEP = 8000;
 const empty = (s: SandboxSettings, sha: string): SandboxRun => ({ status: "running", image: s.image, sha, targets: [], rejected: 0, chosenBy: "", steps: [], exitCode: null, failedTests: [], output: "", truncated: false, ms: 0 });
 export const sandboxPending = empty;
 
-// Failed test names from the usual runners' output: node:test / TAP, Jest / Vitest, pytest, go test, Mocha, cargo.
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 export function failedTests(output: string, max = 30): string[] {
   const out: string[] = [];
@@ -363,13 +306,13 @@ export interface SandboxInput {
   settings: SandboxSettings;
   sha: string;
   source: FetchSource | (() => Promise<FetchSource>);
-  files: string[]; // changed files, for the target pick
+  files: string[];
   llm?: LlmConfig | null;
   s1?: S1Config | null;
   signal?: AbortSignal;
   onUpdate?: (run: SandboxRun) => void;
 }
-// One run: pick targets, fetch the head, setup (optional), test. One wall clock for all of it.
+/** Never throws: a failure is returned as a status. */
 export async function runSandbox({ settings: s, sha, source, files, llm = null, s1 = null, signal, onUpdate }: SandboxInput): Promise<SandboxRun> {
   const started = Date.now();
   const run = empty(s, sha);
@@ -437,7 +380,6 @@ export async function runSandbox({ settings: s, sha, source, files, llm = null, 
       onUpdate?.(run);
       if (r.aborted) return done("error", "Cancelled");
       if (r.timedOut) return done("timeout", `No result within ${s.timeoutSec} s`);
-      // docker's own failures (no image, bad mount): 125 before the command ran
       if (r.code === 125) return done("error", `docker run failed: ${oneLine(r.out.trim().split("\n").pop(), 300)}`);
       if (st.step === "setup" && r.code !== 0) { run.exitCode = r.code; return done("error", `Setup exited ${r.code}`); }
       if (st.step === "test") {
@@ -450,14 +392,11 @@ export async function runSandbox({ settings: s, sha, source, files, llm = null, 
   } catch (e) {
     return done("error", e instanceof Error ? e.message : String(e));
   } finally {
-    // the container first, then its tree (a running container could still write into it; Windows refuses to delete
-    // files it holds open)
     await Promise.all(removals);
     trees.delete(base);
     if (base) { try { rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.warn(`[sandbox] could not remove ${base}: ${e instanceof Error ? e.message : e}`); } }
   }
 }
-// As root (the Docker image, or a root shell), the container runs as nobody: the tree has to be theirs.
 async function chownTree(dir: string): Promise<void> {
   const r = await exec("chown", ["-hR", "65534:65534", dir], { env: { PATH: process.env.PATH || "/usr/bin:/bin" }, timeoutMs: 60000, cap: 2000 }).catch(() => null);
   if (r?.code === 0) return;
@@ -468,8 +407,6 @@ async function chownTree(dir: string): Promise<void> {
   walk(dir);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Evidence. The output is written by the pull request's code: fenced, stripped of markup, and marked untrusted.
 const fenceSafe = (s: string) => String(s || "").replace(ANSI, "").replace(/<!--[\s\S]*?(-->|$)/g, "").replace(/```/g, "'''");
 export function sandboxPrompt(r: SandboxRun | null | undefined): string {
   if (!r || r.status === "running" || r.status === "skipped") return "";

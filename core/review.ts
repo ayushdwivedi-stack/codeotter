@@ -1,4 +1,4 @@
-// Running a review: triage, startOrPollReview, posting inline suggestions and comments, score().
+// Running a review and posting its results.
 import { APP_URL, attribution, REPO_RE } from "./config.ts";
 import { PROVIDERS } from "./providers.ts";
 import { store } from "./store.ts";
@@ -29,7 +29,6 @@ import type { GitHistory, LinkedIssue, PullRequest, RulesFromHead } from "./cont
 import type { Finding, Gate, IncrementalCommit, IncrementalContext, Judgement, ScoreKey, Scores, Verdict, WalkthroughItem } from "./engines.ts";
 import type { TriageResult as StoredTriage } from "./store.ts";
 
-// A review as score() produces it and the store keeps it per PR URL; while it runs, the same shape with `pending`.
 export type Blast = BlastRadius & { source?: "s1" | "llm" };
 export interface ReviewBody {
   summary: string;
@@ -53,7 +52,7 @@ export interface ReviewRecord {
   engines: { llm: string | null; s1: string | null };
   model: string;
   guide: string | null;
-  rulesFromHead?: RulesFromHead | null; // set when a same-repository head's rule files differ from the base's (context.ts)
+  rulesFromHead?: RulesFromHead | null;
   learnings: string[];
   linkedIssues: LinkedIssue[];
   gitHistory: GitHistory;
@@ -62,29 +61,22 @@ export interface ReviewRecord {
   commentError?: string;
   commentsPosted?: string[];
   analyzers?: AnalyzerRun[];
-  overrides?: CheckOverride[]; // /override on failing custom checks, for the head commit they were given on (merge-checks.ts)
+  overrides?: CheckOverride[];
   sandbox?: SandboxRun;
-  transcript?: AgentEntry[]; // what the review agent wrote and did (agent.ts); streamed by /api/review-stream while it runs
+  transcript?: AgentEntry[];
 }
-// Lists of reviews carry no transcripts: they are the bulk of a record and only the review page shows one.
 export const withoutTranscript = <R extends { transcript?: AgentEntry[] }>({ transcript: _t, ...r }: R): Omit<R, "transcript"> => r;
 export interface ActiveReview { state: ReviewRecord; log: AgentLog; error: string | null; promise: Promise<ReviewRecord> | null; done: boolean; }
 export interface TriageConfig { auto: boolean; stopAt: number; }
 interface TriageBase { url: string; repo: string; number: number; title: string; headSha: string; at: string; }
 export interface TriageResult extends TriageBase { risk: number; blast: number; verdict: "attention" | "ok"; stopAt: number; model: string; seconds: number; }
 export type TriageEntry = TriageResult | (TriageBase & { error: string });
-// What posting inline suggestions needs: a pull request and its findings (stored or freshly normalised).
 export interface InlineTarget { pr: Pick<PullRequest, "url" | "number"> & Partial<PullRequest>; review?: { findings?: Finding[] }; headSha?: string; gitHistory?: Pick<GitHistory, "prCommits">; guide?: string | null; }
-// syncPrComments gets a full review, or only { pr } when it posts triage or tool comments.
 export type CommentTarget = InlineTarget & Partial<Omit<ReviewRecord, "review" | "pr">> & { review?: Partial<ReviewBody> };
 export interface InlineComment { path: string; line: number; startLine?: number; side: "RIGHT"; body: string; finding: Finding; }
 export interface InlineResult { posted: number; mode: "none" | "inline_review" | "pr_comment_fallback" | "mixed"; comments: { path: string; line: number }[]; }
 
-// Fast triage: System One answers two questions about the whole change (correctness risk, blast radius) and the result is
-// published at once as a commit status (codeotter/triage) and an updatable PR comment, so a pipeline can stop or continue
-// within minutes. The deep review (language model / CodeReviewer) stays on demand. Fails loudly: status "error".
 const TRIAGE_CONTEXT = "codeotter/triage";
-// The "Fail triage at risk" setting: its range and its default. bin/calibrate-triage.ts measures the same values.
 export const TRIAGE_STOP = { min: 25, max: 100, step: 25, default: 75 };
 export const triageConfig = async (): Promise<TriageConfig> => ({ auto: false, stopAt: TRIAGE_STOP.default, ...((await store.getSetting("triage")) || {}) });
 const triageRuns = new Map<string, Promise<TriageResult>>();
@@ -137,8 +129,6 @@ export async function triagePr(ref: string, repoHint = ""): Promise<TriageResult
   return run;
 }
 
-// The review result goes to codeotter/checks: a check run where the GitHub App is installed, else a commit status when
-// custom checks ran (merge-checks.ts).
 export const activeReviews = new Map<string, ActiveReview>();
 
 export async function resolvePr(ref: string | number | null | undefined, repo = ""): Promise<{ urlGuess: string; spec: string[] }> {
@@ -165,11 +155,8 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
     }
     return existing.state;
   }
-  // A forced re-review joins a run still in flight instead of starting a second one that would post twice.
   if (force && existing && !existing.done && !existing.error) return existing.state;
-  // Stored records are written by score() below; the store keeps them as plain JSON.
   const stored = (((await store.get(urlGuess)) || (await store.reviews()).find((x) => x.pr?.url === urlGuess) || null) as ReviewRecord | null);
-  // Merge any in-flight state with stored state so partial re-runs never lose live scores or narrative
   const cached: ReviewRecord | null = existing?.state
     ? {
         ...stored,
@@ -186,7 +173,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       }
     : stored;
 
-  // If not forced, return cached only if its scores are valid (auto-heal records whose scores were zeroed)
   if (!force && cached && hasValidScores(cached.review?.scores)) {
     const repoLearnings = await getRepoLearnings(repoOf(cached.pr));
     const headSha = extractHeadSha(cached.pr, cached.gitHistory) || cached.headSha;
@@ -211,13 +197,9 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
 
   const runScores = !part || part === "scores" || !cached || !hasValidScores(cached.review?.scores);
   const runLlm = !part || part === "llm" || !cached || !cached.review?.summary;
-  // Use cached PR metadata immediately on Re-review if available, or fetch non-blockingly via ghAsync
   const pr: PullRequest = cached?.pr || JSON.parse(await readPr(urlGuess, spec));
-  // .codeotter.json on the base branch, and in head mode merged with a same-repository head's (cached): its "checks"
-  // replace Repository settings' before the run starts; a broken file fails the review below, where the rest applies.
   const early = await effectiveRules(repoOf(pr), rc, pr).catch(() => null);
   if (early?.checks) rc.checks = early.checks;
-  // Custom checks are gates: System One answers them with the scores, else the language model in its review.
   const checks = customCount(rc.checks) ? rc.checks : [];
   const checksRun = !!checks.length && (s1.enabled ? runScores : !!llmReady && (runLlm || runScores));
   const initialHeadSha = extractHeadSha(pr, cached?.gitHistory) || cached?.headSha || "";
@@ -263,13 +245,11 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
   const entry: ActiveReview = { log: agentLog(), state: live, error: null, promise: null, done: false };
   activeReviews.set(pr.url, entry);
 
-  // Analytics: wall time and the language model's token usage of this run (models.ts counts the calls made inside).
   const started = Date.now();
   const usage = newUsage();
   entry.promise = metered(usage, async () => {
     let closeFiles = () => {};
     try {
-      // Refresh PR metadata in background if we started from cached.pr
       if (cached?.pr) live.pr = JSON.parse(await readPr(urlGuess, spec));
       if (publish) await checksStarted(repoOf(live.pr), live.pr.headRefOid || "", live.pr.url, checksRun ? customCount(checks) : 0).catch((e) => console.warn(`[checks] ${(e as Error).message}`));
       const [rawDiff, guides, learnings, fileRules] = await Promise.all([
@@ -281,7 +261,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       const { guide } = guides;
       live.guide = guide?.file || null;
       live.learnings = learnings;
-      // .codeotter.json wins over Repository settings for this review; excluded paths never reach a model
       const { configFile: _file, fromHead: configFromHead, ...rules } = fileRules;
       Object.assign(rc, rules);
       const headFiles = [...guides.fromHead, ...(configFromHead?.files || [])];
@@ -296,15 +275,10 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
         diff = ext.diff;
         live.dynamicContext = ext.stats;
       }
-      // Static analyzers on the head of the changed files the path filters keep, as evidence for the language model;
-      // never fail the review.
       const analyzerIds = runLlm && llmReady && c.api !== "codereviewer" ? ANALYZER_IDS.filter((id) => rc[id]) : [];
       const analysisTask: Promise<Analysis | null> = analyzerIds.length
         ? headFileTexts(live.pr, [...changedLines(filtered).keys()], 100).then((files) => runAnalyzers(files, filtered, analyzerIds)).catch((e: Error) => analysisFailed(analyzerIds, e.message))
         : Promise.resolve(null);
-      // Sandbox run (Repository settings, off by default): the admin's test command on the head, evidence for both
-      // engines. Started here, next to the context fetches; its own wall-clock limit bounds how long the engines wait.
-      // Never fails the review: a failure is the run's status.
       const sbx = runLlm || runScores ? await sandboxConfig(repoOf(live.pr)) : null;
       const sandboxTask: Promise<SandboxRun | null> = sbx?.enabled
         ? (() => {
@@ -319,8 +293,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
           })()
         : Promise.resolve(null);
 
-      // The reviewed commit for the agent's read, grep and list, fetched next to the other context. Without it (no git, no
-      // access) the agent reviews from the diff and the transcript says why.
       const sha = String(live.pr.headRefOid || "");
       const filesTask: Promise<{ files: RepoFiles | null; note: string }> = (runLlm || (runScores && !s1.enabled)) && llmReady && readsFiles(c)
         ? prFetchSource(live.pr).then((src) => fetchRepoFiles(src, sha, rc)).then((files) => ({ files, note: "" }), (e: Error) => ({ files: null, note: `Repository files unavailable: ${e.message}` }))
@@ -328,7 +300,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       closeFiles = () => { void filesTask.then(({ files }) => files?.close()); };
 
       const outsideImpact = await sliceOutsideDiffImpact(repoOf(live.pr), diff, (live.pr.files || []).map((f) => f.path));
-      // Related repositories (Repository settings): usages of the changed exported symbols, never failing the review
       const relatedList = rc.related.length ? usableRelated(repoOf(live.pr), rc.related, await repos()) : [];
       if (relatedList.length) {
         const exported = extractChangedSymbols(diff, true);
@@ -355,7 +326,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       };
       live.linkedIssues = linkedIssues;
 
-      // Incremental Commit-by-Commit Delta computation when a prior review exists
       const prevSaved = stored;
       const prevSha = String(
         prevSaved?.headSha ||
@@ -419,7 +389,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
           newCommits: incrementalCtx.newCommits,
           resolvedFindings: prevSaved?.incremental?.resolvedFindings || [],
         };
-        // Learn from suggestions the author applied since the last review. A failed lookup only skips the learning.
         const withFix = prevFindings.filter((f) => f.suggestion && f.file);
         if (hasNewSha && withFix.length) {
           try {
@@ -467,7 +436,7 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
             const scores = (!runScores || s1.enabled)
               ? (hasValidScores(live.review.scores) ? live.review.scores : initialScores)
               : nav.scores;
-            if (runScores && !s1.enabled) live.blast = { ...live.blast, score: llmBlast!, source: "llm" }; // asked for scores: judge() returned blastRadius
+            if (runScores && !s1.enabled) live.blast = { ...live.blast, score: llmBlast!, source: "llm" };
             const merged = { ...nav, scores };
             live.review = runLlm ? merged : { ...live.review, scores };
             live.pending.narrative = false;
@@ -510,7 +479,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       } else if (!hasValidScores(review?.scores) && hasValidScores(initialScores)) {
         review = { ...review, scores: initialScores };
       }
-      // the code each finding points at, kept for the "Fix with AI" prompts
       if (review?.findings?.length) review = { ...review, findings: review.findings.map((f) => (f.hunk || !f.file ? f : { ...f, hunk: hunkAt(diff, f.file, f.line) || undefined })) };
       const finalGates = typed?.gates || (live.gates?.length ? live.gates : cached?.gates) || [];
       let finalIncremental = cached?.incremental;
@@ -556,7 +524,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
         ...(live.sandbox ? { sandbox: live.sandbox } : !sbx && cached?.sandbox ? { sandbox: cached.sandbox } : {}),
         ...(entry.log.entries.length ? { transcript: [...entry.log.entries] } : !runLlm && cached?.transcript ? { transcript: cached.transcript } : {}),
       };
-      // overrides given (possibly while this run was going) on the commit this result reviewed
       const overrides = keptOverrides(((await store.get(live.pr.url)) as ReviewRecord | null)?.overrides, live.pr.headRefOid || "");
       if (overrides) result.overrides = overrides;
       if (publish) {
@@ -566,7 +533,6 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
           result.commentError = `${CHECKS_CONTEXT}: ${(e as Error).message}`;
         }
       }
-      // Inline comments a later push fixed: the re-review dropped them, and a model confirms the delta fixes each one.
       let fixed: Finding[] = [];
       const dropped = (finalIncremental?.resolvedFindings || []).filter((f) => f.file);
       if (publish && runLlm && rc.postInlineSuggestions && rc.resolveFixed && incrementalCtx?.deltaDiff && dropped.length) {
@@ -598,28 +564,22 @@ export async function startOrPollReview(ref: string, force: boolean, repo?: stri
       entry.error = (e as Error).message;
       entry.done = true;
       if (publish) await checksFailed(repoOf(live.pr), live.pr.headRefOid || "", live.pr.url, entry.error, checksRun).catch((err: Error) => console.warn(`[checks] ${err.message}`));
-      // The next poll reports the error; without a poller the entry (and its live state) would stay in memory for good.
       setTimeout(() => { if (activeReviews.get(live.pr.url) === entry) activeReviews.delete(live.pr.url); }, 120000).unref?.();
       throw e;
     } finally {
       closeFiles();
     }
   });
-  // Async polling reads entry.error on the next request; keep background failures handled.
   entry.promise.catch(() => {});
 
   return live;
 }
 
 // <resolve-fixed>
-// What identifies an inline comment CodeOtter posted for a finding: the hidden marker and the bold title, both in its body.
 export function inlineAnchor(f: Finding): { line: number; marker: string; heading: string } {
   const line = Number(f.line) > 0 ? Math.round(Number(f.line)) : 1;
   return { line, marker: `<!-- codeotter:suggestion:${f.file}:${line} -->`, heading: `**${f.title || "Suggested fix"}**` };
 }
-// Resolve the inline comments CodeOtter posted for findings a later push fixed. GitHub: the review thread is resolved
-// through GraphQL, or answered when this token may not resolve it, with the identity that posted it (the App bot where
-// installed, ghAsApp); other git servers go through their adapter.
 const THREADS_QUERY = "query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{id isResolved viewerCanResolve viewerCanReply comments(first:1){nodes{body viewerDidAuthor}}}}}}}";
 interface GhThread { id?: unknown; isResolved?: unknown; viewerCanResolve?: unknown; viewerCanReply?: unknown; comments?: { nodes?: ({ body?: unknown; viewerDidAuthor?: unknown } | null)[] } }
 export async function resolveFixedComments(pr: Pick<PullRequest, "url" | "number">, repo: string, fixed: Finding[], sha: string): Promise<number> {
@@ -655,7 +615,6 @@ export async function resolveFixedComments(pr: Pick<PullRequest, "url" | "number
 
 export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r.pr), { findingIdx = null, agentPrompts }: { findingIdx?: number | string | null; agentPrompts?: boolean } = {}): Promise<InlineResult> {
   if (!r?.pr?.number || !repo || !REPO_RE.test(repo)) throw new Error("Invalid PR or repository");
-  // the repository's "Prompt for AI agents" setting unless the caller decides (/fix posts fixes, not findings)
   const withPrompts = agentPrompts ?? (await reviewConfig(repo)).agentPrompts;
   const allFindings = Array.isArray(r.review?.findings) ? r.review.findings : [];
   const candidates =
@@ -684,8 +643,6 @@ export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r
         marker,
         `🦦 **CodeOtter [${String(f.severity || "low").toUpperCase()}]**${f.analyzer ? ` · ${f.analyzer}` : ""} — ${heading} (\`${f.file}:L${targetLine}\`)`,
         ...(explanation ? ["", explanation] : []),
-        // Most git servers anchor a review comment on one line, so a multi-line fix is shown, not offered for commit
-        // (GitHub and Azure DevOps take a line range).
         ...(f.suggestion
           ? [
               "",
@@ -711,7 +668,6 @@ export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r
 
   if (isForgeRepo(repo)) {
     if (!validPrUrl(r.pr.url) || repoOf(r.pr) !== repo || Number(r.pr.url.split("/").at(-1)) !== Number(r.pr.number)) throw new Error("PR and repository mismatch");
-    // A line outside the diff may be rejected (those come back here); auth/network failures throw before another write.
     const failed = await forgeOf(repo).inline(repo, r.pr.number, comments, rawHeadSha);
     if (failed.length) await createPrComment(r.pr.url, repo, r.pr.number, failed.map((c) => c.body).join("\n\n"));
     return { posted: comments.length, mode: !failed.length ? "inline_review" : failed.length === comments.length ? "pr_comment_fallback" : "mixed", comments: comments.map((c) => ({ path: c.path, line: c.line })) };
@@ -746,7 +702,6 @@ export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r
     }
     return args;
   };
-  // One GitHub review per call; the error comes back instead of being thrown, and is logged to explain fallbacks.
   const postReview = async (batch: InlineComment[], pinned: boolean): Promise<unknown> => {
     try {
       await ghAsApp(repo, buildReviewArgs(batch, pinned));
@@ -757,15 +712,9 @@ export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r
       return e ?? new Error("failed");
     }
   };
-  // GitHub answers 422 when it can't place a comment (a line outside the diff). Anything else (a rate limit, auth, a 5xx)
-  // is not about placement, and more writes would only feed it.
   const unplaceable = (e: unknown) => /HTTP 422\b/.test(e instanceof Error ? e.message : String(e));
   const pin = rawHeadSha.length >= 7;
 
-  // All in one review, pinned to the head commit when known and retried unpinned (the head may have moved). GitHub rejects
-  // the whole review when any one comment can't be placed, so on a 422 each comment goes in its own review (one attempt,
-  // about 1 s apart, GitHub's guidance for writes) and one unplaceable line doesn't push the rest out of line. Only the
-  // comments still rejected go into a PR comment; a non-422 error stops the fan-out and sends the rest there too.
   let failed: InlineComment[] = [];
   let err = await postReview(comments, pin);
   if (err && pin && unplaceable(err)) err = await postReview(comments, false);
@@ -784,7 +733,6 @@ export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r
       }
   }
   if (failed.length) {
-    // Fallback to a line-referenced PR comment if the target line isn't part of the GitHub diff hunk
     const fallbackBody = [
       `<!-- codeotter:suggestion-comment -->`,
       `### 🦦 CodeOtter — Inline Suggestion${failed.length === 1 ? "" : "s"}`,
@@ -812,11 +760,9 @@ export async function postInlineSuggestionsOnPr(r: InlineTarget, repo = repoOf(r
 
 export async function syncPrComments(r: CommentTarget, repo = repoOf(r.pr), { postScores = false, postReview = false, postInlineSuggestions = false, resolveFixed = [], triage = null, extra = [] }: { postScores?: boolean; postReview?: boolean; postInlineSuggestions?: boolean; resolveFixed?: Finding[]; triage?: TriageResult | null; extra?: [string, string, string][] } = {}): Promise<string[]> {
   if (!postScores && !postReview && !postInlineSuggestions && !resolveFixed.length && !triage && !extra.length) return [];
-  // on a git server, a marker comment counts only when this token wrote it (where the server can say who that is)
   const commentAuthor = isForgeRepo(repo) ? await forgeOf(repo).me(repo) : null;
   let existingComments: { id?: number | string; body?: unknown; user?: { id?: unknown } | null }[] = [];
   try {
-    // --paginate --slurp: on a busy PR the marker comment may sit past the first 100, and a miss would post a duplicate.
     const raw = isForgeRepo(repo) ? JSON.stringify(await forgeOf(repo).comments(repo, r.pr.number)) : await ghAsync(["api", "--paginate", "--slurp", `repos/${repo}/issues/${r.pr.number}/comments?per_page=100`]).then((s) => JSON.stringify(JSON.parse(s).flat()));
     const parsed: unknown = JSON.parse(raw);
     if (Array.isArray(parsed)) existingComments = parsed as typeof existingComments;
@@ -829,7 +775,6 @@ export async function syncPrComments(r: CommentTarget, repo = repoOf(r.pr), { po
         await forgeOf(repo).editComment(repo, r.pr.number, existing.id, body);
         return `${label} (updated)`;
       }
-      // a marker comment the operator posted before the app existed: the bot may not edit it, the operator can
       const patch = ["api", "--method", "PATCH", `repos/${repo}/issues/comments/${existing.id}`, "-f", `body=${body}`];
       await ghAsApp(repo, patch).catch(() => ghAsync(patch));
       return `${label} (updated)`;
@@ -838,7 +783,6 @@ export async function syncPrComments(r: CommentTarget, repo = repoOf(r.pr), { po
     return label;
   };
 
-  // Posted output carries only findings at or above the repository's minimum severity; the stored review keeps all.
   const minSeverity = postReview || postInlineSuggestions ? (await reviewConfig(repo)).minSeverity : "nit";
   const out: CommentTarget = minSeverity !== "nit" && Array.isArray(r.review?.findings) ? { ...r, review: { ...r.review, findings: postable(r.review.findings, minSeverity) } } : r;
   const posted: string[] = [];
@@ -847,14 +791,14 @@ export async function syncPrComments(r: CommentTarget, repo = repoOf(r.pr), { po
   for (const [marker, body, label] of extra) posted.push(await upsert(marker, body, label));
   if (postScores) {
     try {
-      posted.push(await upsert("<!-- codeotter:scores -->", formatScoresComment(r as ReviewRecord), "scores")); // postScores is only asked for a full review
+      posted.push(await upsert("<!-- codeotter:scores -->", formatScoresComment(r as ReviewRecord), "scores"));
     } catch (e) {
       r.commentError = (e as Error).message;
     }
   }
   if (postReview) {
     try {
-      posted.push(await upsert("<!-- codeotter:review -->", formatReviewComment(out as ReviewRecord, { agentPrompts, repo }), "review")); // likewise postReview
+      posted.push(await upsert("<!-- codeotter:review -->", formatReviewComment(out as ReviewRecord, { agentPrompts, repo }), "review"));
     } catch (e) {
       r.commentError = [r.commentError, (e as Error).message].filter(Boolean).join("; ");
     }
@@ -876,7 +820,6 @@ export async function syncPrComments(r: CommentTarget, repo = repoOf(r.pr), { po
     }
   }
   if (posted.length) r.commentsPosted = posted;
-  // outside a request or a comment command, posting is the automation's
   if (posted.length) await audit(currentActor(AUTO), "review.post", r.pr.url, { posted }, orgOfRepo(repo));
   return posted;
 }

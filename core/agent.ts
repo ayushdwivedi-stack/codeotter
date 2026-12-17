@@ -1,6 +1,4 @@
-// The review agent: every review, whatever the model, is one Pi agent run with the same tools and the same event log.
-// The tools read the reviewed commit and nothing else (no shell, no writes, no network); submit_review ends the run. A run
-// that ends without an accepted submit_review fails the review.
+// The review agent: tools, limits and transcript.
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentEvent, AgentTool } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ToolCall } from "@earendil-works/pi-ai";
@@ -12,16 +10,11 @@ import { addUsage } from "./models.ts";
 import type { LlmConfig } from "./models.ts";
 import type { RepoFiles } from "./repo-files.ts";
 
-// --- The event log ------------------------------------------------------------------------------------------------------
-// Pi's events as the review page shows them, one entry per block: what the model wrote, each tool call, what it got back.
-// Streams while the run goes on and is stored with the review.
 export type AgentEntry =
   | { type: "start"; model: string; tools: string[]; note?: string }
   | { type: "text" | "thinking"; text: string }
-  // `input` is the call's JSON as the model writes it, `output` what the tool answered
   | { type: "tool"; id: string; name: string; input: string; status: "writing" | "running" | "ok" | "error"; output: string; ms?: number }
   | { type: "end"; steps: number; error?: string };
-// What a follower receives: an entry set at an index, or text appended to it (a tool entry's `input`).
 export type AgentUpdate = { i: number; entry: AgentEntry } | { i: number; delta: string };
 export interface AgentLog {
   entries: AgentEntry[];
@@ -50,22 +43,17 @@ export function agentLog(): AgentLog {
     follow(fn) { followers.add(fn); return () => followers.delete(fn); },
   };
 }
-// A viewer who cannot open every related repository sees the tool calls (they read the reviewed repository only) and not the
-// model's own words, which may quote the others.
 export const entryFor = (entry: AgentEntry, allRelated: boolean): AgentEntry =>
   allRelated ? entry
     : entry.type === "text" || entry.type === "thinking" ? { ...entry, text: "" }
     : entry.type === "tool" && (entry.name === "submit_review" || entry.status === "writing") ? { ...entry, input: "", output: "" }
     : entry;
-// The same rule for a live update; null when there is nothing to send.
 export const updateFor = (u: AgentUpdate, allRelated: boolean): AgentUpdate | null =>
   allRelated ? u : "entry" in u ? { i: u.i, entry: entryFor(u.entry, false) } : null;
 
-// Pi's events into the log. Known secret values (gitleaks) are replaced in every finished entry; a value can be split over
-// two deltas, so with any known the log takes finished entries only.
 function record(log: AgentLog, secrets: string[]): (e: AgentEvent) => void {
   const hide = (s: string) => redact(s, secrets);
-  let at = new Map<number, number>(); // content block of the message being written -> entry
+  let at = new Map<number, number>();
   const writing = (block: number, entry: AgentEntry): number => {
     const known = at.get(block);
     if (known !== undefined) return known;
@@ -88,7 +76,6 @@ function record(log: AgentLog, secrets: string[]): (e: AgentEvent) => void {
         if (u.type === "toolcall_delta" && u.delta) stream(i, u.delta);
       }
     } else if (e.type === "message_end" && e.message.role === "assistant") {
-      // the finished message replaces what was streamed (a call written as text becomes the call)
       e.message.content.forEach((b, block) => {
         const entry: AgentEntry | null = b.type === "toolCall" ? toolEntry(b)
           : b.type === "text" ? { type: "text", text: cut(hide(b.text), KEEP.text) }
@@ -107,11 +94,9 @@ function record(log: AgentLog, secrets: string[]): (e: AgentEvent) => void {
   };
 }
 
-// --- Tools --------------------------------------------------------------------------------------------------------------
 const str = (description: string) => ({ type: "string", description });
 const int = (description: string) => ({ type: "integer", description });
 const object = (properties: Record<string, object>, required: string[]) => ({ type: "object", properties, required });
-// `budget`: characters of file content one run may read.
 function fileTools(files: RepoFiles, budget: number, perCall: number): AgentTool[] {
   let left = budget;
   const asked = new Set<string>();
@@ -136,8 +121,6 @@ function fileTools(files: RepoFiles, budget: number, perCall: number): AgentTool
 }
 const SEVERITIES = ["blocker", "major", "minor", "nit", "high", "medium", "low"];
 export interface SubmitShape { scores: string[]; checks: { id: string; q: string }[]; rules: boolean }
-// What Pi's own schema check sees: accept() has already checked and normalised the call, and tells the model what to fix
-// better than a schema error (small models write a list as a JSON string, or a severity of their own).
 const accepted = ({ scores, checks }: SubmitShape): Record<string, unknown> => ({
   summary: "", verdict: "comment", findings: [], walkthrough: [],
   ...(scores.length ? { scores: Object.fromEntries(scores.map((k) => [k, 0])) } : {}),
@@ -157,23 +140,20 @@ function submitParameters({ scores, checks, rules }: SubmitShape): object {
   }, ["summary", "verdict", "findings", "walkthrough"]);
 }
 
-// --- The run ------------------------------------------------------------------------------------------------------------
 const STEPS = { hosted: 24, local: 8 };
 const RUN_MS = 45 * 60e3;
-const MAX_REFUSED = 3; // submit_review calls accept() turned down, or answers without any tool call
-// CodeReviewer has no tool calls, and the smallest local model loses the diff among the files it reads (its catalog row says
-// readsFiles: false): they review from the prompt, in the same run as every other model.
+const MAX_REFUSED = 3;
 export const readsFiles = (c: LlmConfig): boolean => c.api !== "codereviewer" && c.local?.readsFiles !== false;
 export interface AgentRun<T> {
   prompt: string;
   c: LlmConfig;
   submit: SubmitShape;
-  accept: (args: Record<string, unknown>) => T; // throws what the model has to correct
+  accept: (args: Record<string, unknown>) => T;
   files?: RepoFiles | null;
-  note?: string; // why there are no files to read
+  note?: string;
   log?: AgentLog | null;
   secrets?: string[];
-  codereviewer: CodeReviewerInput; // what its adapter reads instead of the prompt
+  codereviewer: CodeReviewerInput;
 }
 export async function runReviewAgent<T>({ prompt, c, submit, accept, files = null, note = "", log = null, secrets = [], codereviewer }: AgentRun<T>): Promise<T> {
   assertModel(c);
@@ -211,7 +191,6 @@ export async function runReviewAgent<T>({ prompt, c, submit, accept, files = nul
     beforeToolCall: async ({ toolCall, assistantMessage }) => {
       if (toolCall.name === submitTool.name) return undefined;
       if (steps >= maxSteps - 1) return { block: true, reason: "No steps left: call submit_review" };
-      // a local model's context is small: stop reading while the answer still fits
       if (c.local?.contextTokens && assistantMessage.usage.totalTokens > c.local.contextTokens * 0.65) return { block: true, reason: "The context is nearly full: call submit_review with what you know" };
       return undefined;
     },
@@ -230,7 +209,6 @@ export async function runReviewAgent<T>({ prompt, c, submit, accept, files = nul
     },
   });
   agent.subscribe(record(events, secrets));
-  // a call cut off by an error or a stop never ran
   const settle = () => events.entries.forEach((e, i) => { if (e.type === "tool" && (e.status === "writing" || e.status === "running")) events.set(i, { ...e, status: "error" }); });
   events.add({ type: "start", model: `${c.provider}/${c.model}`, tools: tools.map((t) => t.name), ...(note ? { note } : {}) });
   const limit = AbortSignal.timeout(RUN_MS);

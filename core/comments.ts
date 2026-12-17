@@ -1,4 +1,4 @@
-// Pull request comment bodies: scores, review and the blast-radius diagram.
+// Pull request comment bodies.
 import { APP_URL, attribution } from "./config.ts";
 import { HOTSPOTS } from "./diff.ts";
 import { issueLabel } from "./context.ts";
@@ -15,7 +15,6 @@ export type ScoresCommentInput = Pick<ReviewRecord, "pr" | "blast" | "review"> &
 type MermaidInput = { pr: ReviewRecord["pr"]; blast?: Partial<BlastRadius>; review?: Partial<ReviewBody>; outsideDiffImpact?: OutsideImpact };
 export type ReviewCommentInput = ScoresCommentInput & MermaidInput & Partial<Pick<ReviewRecord, "rulesFromHead">> & { guide?: string | null };
 
-// A label in a markdown table cell: custom check names are user text, so no pipes, tags, backticks or line breaks.
 const mdCell = (s: string): string => String(s).replace(/[|<>`\s]+/g, " ").trim();
 
 export function formatScoresComment(r: ScoresCommentInput): string {
@@ -189,7 +188,6 @@ function buildBlastMermaid(r: MermaidInput): string {
       out.push(`  ${firstCohort} -.->|calls ${cleanMermaidText(c.symbol, 14)}| ${ocid}`);
     });
   }
-  // related repositories: one count node (a PR comment's readers may not see those repositories, or know they exist)
   const rel = relatedCount(r.outsideDiffImpact);
   if (rel.usages) {
     out.push("  classDef related fill:#1e1033,stroke:#a855f7,stroke-width:1.5px,color:#f3e8ff");
@@ -200,7 +198,6 @@ function buildBlastMermaid(r: MermaidInput): string {
   return out.join("\n");
 }
 
-// agentPrompts: add the collapsed "Prompt for AI agents" block for the actionable findings (a per-repository setting).
 export function formatReviewComment(r: ReviewCommentInput, { agentPrompts = false, repo = "" }: { agentPrompts?: boolean; repo?: string } = {}): string {
   const { pr, blast, review: v, gates = [], linkedIssues = [], headSha, incremental } = r;
   const custom = gates.filter((g) => g.mode);
@@ -222,7 +219,6 @@ export function formatReviewComment(r: ReviewCommentInput, { agentPrompts = fals
           `⚡ **Incremental delta:** \`${incremental.prevSha.slice(0, 7)}\` → \`${incremental.headSha.slice(0, 7)}\` (${incremental.newCommits.length} new commit${incremental.newCommits.length === 1 ? "" : "s"})${resolved.length ? ` · ✅ **${resolved.length} prior finding${resolved.length === 1 ? "" : "s"} resolved**` : ""}`,
         ]
       : []),
-    // head-branch rules (context.ts, "Rules source"): which rule files came from the head, and what the merge refused
     ...(r.rulesFromHead?.files.length
       ? [
           "",
@@ -270,7 +266,7 @@ export function formatReviewComment(r: ReviewCommentInput, { agentPrompts = fals
     ...(resolved.length
       ? [
           "",
-          `#### ✅ Resolved since \`${incremental!.prevSha.slice(0, 7)}\` (${resolved.length})`, // resolved findings come only with an incremental review
+          `#### ✅ Resolved since \`${incremental!.prevSha.slice(0, 7)}\` (${resolved.length})`,
           ...resolved.map((f) => `- ~~**[${f.severity.toUpperCase()}] \`${f.file}\`**: ${f.title}~~`),
         ]
       : []),

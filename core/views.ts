@@ -1,4 +1,4 @@
-// Server-rendered HTML pages and the home dashboard data.
+// Server-rendered pages and the home dashboard data.
 import { defaultRepo } from "./config.ts";
 import { store } from "./store.ts";
 import { openPrs, parsePrUrl, repoLabel, repos } from "./git.ts";
@@ -10,13 +10,11 @@ import type { ReviewRecord } from "./review.ts";
 import type { Finding, Gate } from "./engines.ts";
 import { queueInputs, queueReport, slaCounts } from "./review-next.ts";
 
-// Report JSON drawn by web/src/components/json-report.tsx (kinds: stats, table, links, bars); cells are web/src/components/data-table.tsx's Cell.
 export type Tone = "ok" | "muted" | "warn" | "bad" | "info" | "accent";
 export type CellObject = { text: string; icon?: string; tone?: Tone; mono?: boolean; info?: string; progress?: number; path?: string; href?: string };
 export type Cell = string | number | CellObject;
 export type StatItem = { label: string; value: string | number; unit?: string; hint?: string; action?: { label: string; path: string } };
 export type LinkItem = { label: string; hint?: string; path?: string; href?: string };
-// A picklist over a table; the page sends the picked value back as the query parameter `key`.
 export type ReportFilter = { key: string; label: string; value: string; options: { value: string; label: string }[] };
 export type ReportSection =
   | { id: string; kind: "stats"; title?: string; description?: string; items: StatItem[] }
@@ -33,7 +31,6 @@ export const effort = (b: Pick<Blast, "score" | "lines">) => {
   return { n, label: ["Trivial", "Simple", "Moderate", "Complex", "Critical"][n - 1], mins: Math.max(5, Math.round(b.lines / 8 / 5) * 5) };
 };
 const KIND: Record<string, [string, string, string]> = { high: ["⚠️", "Potential issue", "Major"], medium: ["⚠️", "Potential issue", "Minor"], low: ["🛠️", "Refactor suggestion", ""], nit: ["🧹", "Nitpick", ""] };
-// A gate's status text: a failed custom "block" check fails; any other failed gate warns.
 export const gateStatus = (g: Pick<Gate, "pass" | "mode">): string => (g.pass ? "✅ Passed" : g.mode === "block" ? "❌ Failed" : "⚠️ Warning");
 export const VERDICT: Record<string, [string, string]> = { approve: ["Approved", "ok"], comment: ["Commented", "warn"], request_changes: ["Changes requested", "bad"] };
 const tone = (v: number, invert?: boolean | number) => ((invert ? 100 - v : v) >= 70 ? "ok" : (invert ? 100 - v : v) >= 40 ? "warn" : "bad");
@@ -176,11 +173,8 @@ export function renderScore(r: ReviewRecord) {
   );
 }
 
-// Home dashboard: sections of kind "stats", "table" or "links", drawn by the UI's generic report renderer.
 const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0);
 const VERDICT_CELL: Record<string, CellObject> = { approve: { text: "Approved", tone: "ok" }, comment: { text: "Commented", tone: "warn" }, request_changes: { text: "Changes requested", tone: "bad" } };
-// `g` is the viewer from gate(): a developer sees only assigned repositories and no settings links.
-// `reviewer` filters the Review next table (review-next.ts reviewerParam()).
 export async function homeData(org = "", g: Viewer = { role: "owner" }, reviewer = ""): Promise<{ sections: ReportSection[] }> {
   const admin = seesAll(g);
   const rs = (await visibleRepos(g)).filter((r) => !org || r.startsWith(`${org}/`));

@@ -1,8 +1,4 @@
-// Analytics: one event per finished review run (tokens, estimated cost, duration, findings by severity, gates,
-// suggestions posted and applied) and per later suggestion outcome (posted by hand, dismissed into a learning). The
-// Analytics report aggregates them for a period, scoped like Home: the active organization, and for a developer only the
-// assigned repositories. Review times (to the first review, to merge) come from each repository's recently merged pull
-// requests on its git server (one list request per repository, cached for MERGED_TTL).
+// Review-run and suggestion events, and the Analytics report.
 import { store } from "./store.ts";
 import { mergedPrs, repoLabel } from "./git.ts";
 import { duration } from "./review-next.ts";
@@ -26,20 +22,15 @@ export interface ReviewEvent {
   calls: number;
   input: number;
   output: number;
-  // USD; null when a hosted engine ran whose price is unknown (tokens are still counted)
   cost: number | null;
   findings: Record<Severity, number>;
   gates: { id: string; label: string; pass: boolean }[];
-  // inline suggestions this run posted, and earlier suggestions the author applied since the previous review
   posted: number;
   accepted: number;
 }
-// A suggestion outcome outside a review run: posted from the review page, or dismissed into a learning.
 export interface OutcomeEvent { kind: "posted" | "dismissed"; url: string; repo: string; at: string; count: number }
 export type AnalyticsEvent = ReviewEvent | OutcomeEvent;
 
-// USD per million tokens, [input, output], for hosted models with a published price. Ids are matched without a vendor
-// prefix (OpenRouter's "anthropic/claude-sonnet-5" reads as "claude-sonnet-5"). A model missing here is counted in tokens.
 export const PRICES: Record<string, [number, number]> = {
   "claude-fable-5-2": [8, 40],
   "claude-fable-5-1": [10, 50],
@@ -63,10 +54,9 @@ export const PRICES: Record<string, [number, number]> = {
 };
 export const priceOf = (model: string): [number, number] | null => PRICES[model.split("/").pop() || ""] || null;
 
-// The engines a review ran with: the label is provider/model; `local` engines cost nothing.
 export interface EngineInfo { provider: string; model: string; local: boolean }
 export function estimateCost(llm: EngineInfo | null, s1: EngineInfo | null, u: Usage): number | null {
-  const s1Cost = !s1 || s1.local ? 0 : null; // hosted System One endpoints report no usage
+  const s1Cost = !s1 || s1.local ? 0 : null;
   let llmCost: number | null = 0;
   if (llm && !llm.local && u.calls > 0) {
     const price = priceOf(llm.model);
@@ -86,12 +76,10 @@ export function reviewEvent(r: ReviewRecord, repo: string, durationMs: number, u
     posted, accepted: r.acceptedFixes?.length || 0,
   };
 }
-// Recording never fails the review or the request that triggered it.
 export const recordEvent = (e: AnalyticsEvent): Promise<void> => store.addEvent(e).catch((err: Error) => console.warn(`[analytics] ${err.message}`));
 export const recordOutcome = (kind: OutcomeEvent["kind"], url: string, repo: string, count = 1) =>
   recordEvent({ kind, url, repo, at: new Date().toISOString(), count });
 
-// <report>
 export const PERIODS = [7, 30, 90] as const;
 export const periodOf = (v: unknown): number => PERIODS.find((p) => String(p) === String(v)) ?? 30;
 const DAY = 864e5;
@@ -106,7 +94,6 @@ const dayKey = (t: number) => new Date(t).toISOString().slice(0, 10);
 const dayLabel = (t: number) => new Date(t).toLocaleDateString("en", { day: "numeric", month: "short", timeZone: "UTC" });
 
 export interface Totals { reviews: number; prs: number; findings: number; posted: number; accepted: number; dismissed: number; tokens: number; cost: number; unpriced: number; durationMs: number }
-// Totals of a set of events (already scoped and in the period).
 export function totals(events: AnalyticsEvent[]): Totals {
   const runs = events.filter((e): e is ReviewEvent => e.kind === "review");
   const outcomes = events.filter((e): e is OutcomeEvent => e.kind !== "review");
@@ -124,8 +111,6 @@ export function totals(events: AnalyticsEvent[]): Totals {
   };
 }
 
-// Review times over merged pull requests: medians in hours of opening → first review (where the git server dates it) and
-// opening → merge. Drafts count from opening too: the server does not say when one was marked ready.
 export interface ReviewTimes { merged: number; reviewed: number; firstReviewHours: number | null; mergeHours: number | null }
 const median = (xs: number[]): number | null => {
   if (!xs.length) return null;
@@ -150,8 +135,6 @@ function recentlyMerged(repo: string, now: number): Promise<PullRequest[]> {
   return prs;
 }
 
-// The report: `org` is the active organization ("" for every one an owner or admin sees), `days` one of PERIODS, `g` the
-// viewer from gate(). `now` is for tests.
 export async function analyticsData(org = "", days = 30, g: Viewer = { role: "owner" }, now = Date.now()) {
   days = periodOf(days);
   const admin = seesAll(g);
@@ -175,7 +158,6 @@ export async function analyticsData(org = "", days = 30, g: Viewer = { role: "ow
     ];
   });
 
-  // Review times: the visible repositories in scope; a server that cannot be read shows as unavailable, not as zero.
   const timeRows: Cell[][] = await Promise.all(rs.map(async (repo): Promise<Cell[]> => {
     const name = { text: repoLabel(repo), path: `/repo/${repo}` };
     try {
@@ -202,7 +184,6 @@ export async function analyticsData(org = "", days = 30, g: Viewer = { role: "ow
     x.label, x.checked, x.failed ? { text: String(x.failed), tone: "bad" } : { text: "0", tone: "ok" }, pct(x.failed, x.checked),
   ]);
 
-  // Volume: a bar per day for 7 and 30 days, per week for 90.
   const step = days > 30 ? 7 : 1;
   const start = since.getTime();
   const buckets = Array.from({ length: Math.ceil((days + 1) / step) }, (_, i) => ({ from: start + i * step * DAY, n: 0 }));
@@ -229,4 +210,3 @@ export async function analyticsData(org = "", days = 30, g: Viewer = { role: "ow
   ];
   return { period: { value: days, options: PERIODS.map((p) => ({ value: p, label: `Last ${p} days` })) }, sections };
 }
-// </report>

@@ -1,5 +1,4 @@
-// One collection: a row per reviewed PR. `data` holds the full review JSON the UI renders;
-// the other fields are denormalised copies so the admin UI and filters are usable.
+// Creates the reviews collection.
 migrate(
   (app) => {
     const c = new Collection({

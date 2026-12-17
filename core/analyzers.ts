@@ -1,6 +1,4 @@
-// Static analyzers (gitleaks, semgrep, trivy): run on the changed files of a pull request's head, results kept to the
-// changed lines and handed to the language model as evidence to confirm or reject. Never findings on their own.
-// A binary comes from PATH or from a pinned, checksum-verified download started on Settings / Analyzers.
+// Static analyzers (gitleaks, Semgrep, Trivy) run as review evidence.
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,7 +25,6 @@ export interface Analyzer {
   timeoutMs: number;
   install: ArchiveInstall | PipInstall;
 }
-// Pinned releases. Checksums are the publishers' own (`*_checksums.txt` of each release).
 export const ANALYZERS: Record<AnalyzerId, Analyzer> = {
   gitleaks: {
     label: "gitleaks",
@@ -79,10 +76,8 @@ export const ANALYZERS: Record<AnalyzerId, Analyzer> = {
   },
 };
 
-// One result, already redacted: no secret value, no matched source text.
 export interface AnalyzerResult { ref: string; analyzer: AnalyzerId; rule: string; file: string; line: number; endLine: number; severity: string; message: string; }
 export type AnalyzerStatus = "ok" | "failed" | "timeout" | "unavailable";
-// What a review stores and the review page shows per analyzer.
 export interface AnalyzerRun { id: AnalyzerId; label: string; status: AnalyzerStatus; found: number; kept: number; ms: number; error?: string; }
 export interface Analysis { runs: AnalyzerRun[]; results: AnalyzerResult[]; secrets: string[]; }
 
@@ -99,7 +94,6 @@ const onPath = (name: string): string => {
   }
   return "";
 };
-// Where the analyzer runs from: the downloaded copy first, else PATH. "" when neither.
 export function analyzerBin(id: AnalyzerId): { bin: string; source: "download" | "path" | "" } {
   if (existsSync(installedBin(id))) return { bin: installedBin(id), source: "download" };
   const p = onPath(ANALYZERS[id].bin);
@@ -114,7 +108,6 @@ const sha256File = (path: string): Promise<string> => new Promise((res, rej) => 
 });
 const errMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-// Install from Settings / Analyzers (never on its own). Progress and errors in `downloads` under analyzer:<id>.
 export async function installAnalyzer(id: AnalyzerId): Promise<void> {
   const a = ANALYZERS[id];
   const key = `analyzer:${id}`;
@@ -165,7 +158,6 @@ export function removeAnalyzer(id: AnalyzerId): void {
   downloads.delete(`analyzer:${id}`);
 }
 
-// Child processes. Swappable for tests (setAnalyzerSpawn); a run past its time limit is killed and reported.
 export type SpawnFn = (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess;
 let spawnFn: SpawnFn = spawn;
 export const setAnalyzerSpawn = (fn: SpawnFn | null): void => { spawnFn = fn || spawn; };
@@ -192,8 +184,6 @@ const must = (r: ExecResult): void => {
   if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `exit ${r.code}`);
 };
 
-// Changed lines of the new side, per file, and the added text (trivy results carry no line: the package must appear in
-// an added line of a changed manifest).
 export interface Changed { lines: Set<number>; added: string[]; }
 export function changedLines(diff: string): Map<string, Changed> {
   const out = new Map<string, Changed>();
@@ -227,15 +217,12 @@ export function onChangedLines(results: AnalyzerResult[], changed: Map<string, C
   });
 }
 
-// Every known secret value is replaced, wherever it appears; short values would mask ordinary words, so 4+ chars only.
 export function redact(text: string, secrets: string[]): string {
   let out = String(text ?? "");
   for (const s of [...secrets].filter((x) => x.length >= 4).sort((a, b) => b.length - a.length)) out = out.split(s).join("[REDACTED]");
   return out;
 }
 
-// Parsers: untrusted tool JSON in, redacted results out. The secret values gitleaks reports are returned separately, kept
-// in memory for redact() and never stored or put in a prompt.
 const rel = (p: unknown, root: string): string => {
   let s = String(p ?? "").replace(/\\/g, "/");
   const r = root.replace(/\\/g, "/").replace(/\/$/, "");
@@ -263,7 +250,6 @@ export function parseSemgrep(json: string, root = ""): AnalyzerResult[] {
     const o = obj(x);
     const extra = obj(o.extra);
     const line = num(obj(o.start).line);
-    // extra.lines (the matched source) is never read: it may hold a secret
     return { ref: "", analyzer: "semgrep", rule: txt(o.check_id, 200), file: rel(o.path, root), line, endLine: num(obj(o.end).line) || line, severity: txt(extra.severity, 20).toLowerCase() || "info", message: txt(extra.message, 400) };
   });
 }
@@ -287,15 +273,13 @@ export function parseTrivy(json: string, root = ""): AnalyzerResult[] {
   });
 }
 
-// Command lines. Reports go to a file outside the scanned tree.
 function command(id: AnalyzerId, report: string): string[] {
   if (id === "gitleaks") return ["dir", ".", "--report-format", "json", "--report-path", report, "--no-banner", "--exit-code", "0", "--log-level", "error"];
   if (id === "semgrep") return ["scan", "--config", "p/ci", "--json", "--output", report, "--metrics", "off", "--quiet", "--disable-version-check", "."];
   return ["fs", "--scanners", "vuln", "--format", "json", "--output", report, "--quiet", "--exit-code", "0", "."];
 }
 
-// Write the head text of the changed files into a fresh temp tree, run each analyzer there, keep results on changed
-// lines (± NEAR). Never throws: a missing tool, a failure or a time-out is a run status for the review page.
+/** Never throws: a failure is returned as a run status. */
 export async function runAnalyzers(files: Map<string, string>, diff: string, ids: AnalyzerId[]): Promise<Analysis> {
   const changed = changedLines(diff);
   const base = mkdtempSync(join(tmpdir(), "codeotter-analyze-"));
@@ -309,7 +293,7 @@ export async function runAnalyzers(files: Map<string, string>, diff: string, ids
     for (const [path, text] of files) {
       if (!changed.has(path)) continue;
       const dest = resolve(src, path);
-      if (!dest.startsWith(src + sep)) continue; // a path that escapes the tree is skipped
+      if (!dest.startsWith(src + sep)) continue;
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, text);
       written++;
@@ -343,17 +327,14 @@ export async function runAnalyzers(files: Map<string, string>, diff: string, ids
   }
 }
 
-// The prompt block for the language model.
 export function analyzerPrompt(results: AnalyzerResult[]): string {
   if (!results.length) return "";
   return `\nAnalyzer results (static analysis tools run on the changed lines; evidence, not verdicts). For each one, decide from the diff whether it is a real problem this change introduces. Confirm it by adding a finding at that file and line with "analyzer":"<tool name>"; reject it by leaving it out. Secret values are redacted: never quote a secret, a credential or a token in any field.\n${results.map((r) => `- ${r.ref} [${r.analyzer}] ${r.file}${r.line ? `:${r.line}` : ""} ${r.rule} (${r.severity}): ${r.message}`).join("\n")}\n`;
 }
 
-// Every string inside a value (a review, model output) with known secret values replaced.
 export function redactDeep<T>(x: T, secrets: string[]): T {
   if (!secrets.length) return x;
   const walk = (v: unknown): unknown => typeof v === "string" ? redact(v, secrets) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, y]) => [k, walk(y)])) : v;
   return walk(x) as T;
 }
-// When the changed files could not be fetched: every requested analyzer failed, the review goes on.
 export const analysisFailed = (ids: AnalyzerId[], error: string): Analysis => ({ runs: ids.map((id) => ({ id, label: ANALYZERS[id].label, status: "failed", found: 0, kept: 0, ms: 0, error: error.slice(0, 300) })), results: [], secrets: [] });

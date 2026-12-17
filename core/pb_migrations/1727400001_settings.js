@@ -1,4 +1,4 @@
-// Key/value settings edited from the app's Settings page (provider, model, API key, base URL).
+// Creates the settings collection.
 migrate(
   (app) => {
     const c = new Collection({

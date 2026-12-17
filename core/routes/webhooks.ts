@@ -1,5 +1,4 @@
-// POST /webhooks/<source>: deliveries from GitHub and each forge. Authenticated by the delivery's signature (or Azure's
-// secret header), not by session, so no gate and no cross-site check. Work is queued; the reply never waits for it.
+// Webhook routes.
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { handleWebhook } from "../queue.ts";

@@ -1,4 +1,4 @@
-// Local models: downloads, runtimes and the sidecar processes that serve them.
+// Local model downloads, runtimes and sidecars.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, mkdirSync, createWriteStream, renameSync, rmSync } from "node:fs";
@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { fileSize, modelPath, modelReady, runtimeAssets, runtimeBin, runtimeDir, RUNTIMES } from "./providers.ts";
 import { store } from "./store.ts";
 
-// Catalog entries from models.json: local models of either kind and the runtimes that serve them.
 export type ModelKind = "s1" | "llm";
 export interface LocalModel {
   id: string;
@@ -20,14 +19,14 @@ export interface LocalModel {
   maker: string;
   repo: string;
   icon: string;
-  file?: string; // a single GGUF ...
-  files?: string[]; // ... or a checkpoint directory (`dir`) of several files
+  file?: string;
+  files?: string[];
   dir?: string;
   sizeMB: number;
   modelId: string;
   contextTokens: number;
   contextChars: number;
-  readsFiles?: boolean; // false: the review agent gets no read, grep and list (agent.ts)
+  readsFiles?: boolean;
   maxQuestions?: number;
   license: string;
   notes: string;
@@ -42,9 +41,8 @@ export interface DownloadState { active: boolean; done: number; total: number; e
 export interface LocalStatus { state: "downloading" | "error" | "ready" | "missing"; text: string; }
 export interface Sidecar { proc: ChildProcess | null; id: string | null; port: number; ready: boolean; device: string; lastUse: number; starting: Promise<number> | null; }
 
-const errMessage = (e: unknown): string => (e as Error).message; // thrown values here are Errors (fetch, fs, spawn)
+const errMessage = (e: unknown): string => (e as Error).message;
 
-// Downloads with progress and resume. One at a time per target; state readable by the settings page.
 export const downloads = new Map<string, DownloadState>();
 export async function downloadFile(url: string, dest: string, key: string): Promise<void> {
   if (downloads.get(key)?.active) return;
@@ -54,13 +52,11 @@ export async function downloadFile(url: string, dest: string, key: string): Prom
     mkdirSync(join(dest, ".."), { recursive: true });
     const part = `${dest}.part`;
     let have = fileSize(part);
-    // Idle timeout instead of a fixed total: a multi-GB file is allowed to take hours, a stalled socket is cut in a minute.
     const ctl = new AbortController();
     let idle = setTimeout(() => ctl.abort(new Error("Download stalled: no data for 60 s")), 60000);
     const touch = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error("Download stalled: no data for 60 s")), 60000); };
     let res = await fetch(url, { headers: have ? { range: `bytes=${have}-` } : {}, redirect: "follow", signal: ctl.signal });
     if (res.status === 416) {
-      // the partial file is not resumable (already complete, or the server changed): start over once
       rmSync(part, { force: true });
       have = 0;
       res = await fetch(url, { redirect: "follow", signal: ctl.signal });
@@ -83,9 +79,8 @@ export async function downloadFile(url: string, dest: string, key: string): Prom
     st.active = false;
   }
 }
-// Runtimes: tried in catalog order per platform (e.g. a GPU build first, a CPU build as fallback).
 export const TAR = process.platform === "win32" && existsSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")) ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
-let pythonFound: string | null = null; // probing up to four interpreters blocks the event loop for seconds; do it once per process
+let pythonFound: string | null = null;
 export function findPython(): string {
   if (pythonFound !== null) return pythonFound;
   for (const cand of [process.env.PR_SCORER_PYTHON, "python3", "python", "py"].filter((x): x is string => !!x)) {
@@ -99,7 +94,6 @@ export const venvPython = (name: string): string => join(runtimeDir(name), "venv
 export async function ensureRuntime(name: string): Promise<string> {
   const rt: Runtime = RUNTIMES[name];
   if (rt.kind === "python") {
-    // Python runtime: a private venv with the packages from the catalog. The install shows as a "download" on the page.
     const py = venvPython(name);
     if (pyReady.has(name)) return py;
     if (existsSync(py) && spawnSync(py, ["-c", "import torch, transformers"], { timeout: 120000, windowsHide: true }).status === 0) { pyReady.add(name); return py; }
@@ -112,7 +106,6 @@ export async function ensureRuntime(name: string): Promise<string> {
     try {
       mkdirSync(runtimeDir(name), { recursive: true });
       const run = (cmd: string, args: string[]) => new Promise<void>((resolve, reject) => {
-        // 30 minutes: a stalled pip would otherwise report "install already in progress" until the server restarts
         const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
         let log = "";
         let timedOut = false;
@@ -147,9 +140,7 @@ export async function ensureRuntime(name: string): Promise<string> {
     try {
       if (!existsSync(archive)) await downloadFile(`${rt.source}${asset}`, archive, `runtime:${name}`);
       if (downloads.get(`runtime:${name}`)?.error) throw new Error(downloads.get(`runtime:${name}`)?.error);
-      // bsdtar reads zip and tar.gz alike; run from the directory with a relative name so drive letters never look like hosts
       execFileSync(TAR, ["-xf", asset], { cwd: runtimeDir(name) });
-      // some archives unpack into a subfolder; hoist the binary and its libraries
       if (!existsSync(bin)) for (const d of readdirSync(runtimeDir(name))) { const inner = join(runtimeDir(name), d, process.platform === "win32" ? `${rt.bin}.exe` : rt.bin); if (existsSync(inner)) for (const f of readdirSync(join(runtimeDir(name), d))) renameSync(join(runtimeDir(name), d, f), join(runtimeDir(name), f)); }
       if (existsSync(bin)) return bin;
       last = `${asset} did not contain ${rt.bin}`;
@@ -162,7 +153,6 @@ export async function ensureRuntime(name: string): Promise<string> {
 }
 export async function downloadModel(m: LocalModel): Promise<void> {
   if (!m.files) return downloadFile(`https://huggingface.co/${m.repo}/resolve/main/${m.file}`, modelPath(m), m.id);
-  // several files: one progress entry, files in catalog order (the big one last)
   const st: DownloadState = { active: true, done: 0, total: m.sizeMB * 1e6, error: "" };
   downloads.set(m.id, st);
   try {
@@ -195,7 +185,6 @@ export const localStatus = (m: LocalModel): LocalStatus => {
   return { state: "missing", text: `Not downloaded (${m.sizeMB} MB, ${m.license})` };
 };
 
-// One sidecar per kind (typed engine on 47110, language model on 47120). Started on first use, stopped after 15 idle minutes.
 export const sidecars: Record<ModelKind, Sidecar> = {
   s1: { proc: null, id: null, port: 47110, ready: false, device: "", lastUse: 0, starting: null },
   llm: { proc: null, id: null, port: 47120, ready: false, device: "", lastUse: 0, starting: null },
@@ -206,9 +195,6 @@ export function stopSidecar(kind: ModelKind): void {
   Object.assign(sc, { proc: null, id: null, ready: false, device: "", starting: null });
 }
 export const stopSidecars = () => { stopSidecar("s1"); stopSidecar("llm"); };
-// The runtime's "auto" device takes Vulkan device 0, which on laptops is often the integrated GPU. Read the device list
-// from `laya info` once and prefer a discrete GPU. S1_DEVICE overrides (cpu, vulkan:1, cuda, metal ...).
-// Vulkan device index of a discrete GPU (laptops list the integrated one first). Cached; S1_DEVICE / LLM_DEVICE override.
 let gpuIndex: number | null = null;
 function discreteGpu(bin: string, m: LocalModel): number {
   if (gpuIndex !== null) return gpuIndex;
@@ -235,7 +221,6 @@ function sidecarArgs(m: LocalModel, bin: string, port: number): string[] {
     const dev = process.env.S1_DEVICE || (discreteGpu(bin, m) >= 0 ? `vulkan:${gpuIndex}` : "auto");
     return ["serve", modelPath(m), "--port", String(port), "--device", dev];
   }
-  // llama-server: OpenAI-compatible chat at /v1/chat/completions
   const args = ["-m", modelPath(m), "--host", "127.0.0.1", "--port", String(port), "-c", String(m.contextTokens || 8192), "-ngl", "99"];
   const dev = process.env.LLM_DEVICE || (discreteGpuLlama(bin) >= 0 ? `Vulkan${gpuIndex}` : "");
   if (dev === "cpu") args.push("-ngl", "0");
@@ -264,7 +249,6 @@ export async function ensureSidecar(m: LocalModel): Promise<number> {
         const h = (await (await fetch(`http://127.0.0.1:${sc.port}/health`, { signal: AbortSignal.timeout(2000) })).json()) as { status?: string; device?: string };
         if (h.status === "ok") {
           sc.ready = true; sc.device = h.device || (m.runtime === "llama" ? ((gpuIndex ?? 0) >= 0 ? `Vulkan${gpuIndex}` : "cpu") : ""); sc.lastUse = Date.now(); sc.starting = null;
-          // remembered so Local models can say where a runtime ran while it is idle (sidecars stop after 15 idle minutes)
           if (sc.device) store.getSetting("runtimeDevices").then((d) => store.setSetting("runtimeDevices", { ...(d || {}), [m.runtime]: { device: sc.device, model: m.id } })).catch(() => {});
           return sc.port;
         }

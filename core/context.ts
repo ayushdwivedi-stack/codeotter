@@ -1,4 +1,4 @@
-// Review context: settings, guides, learnings, accepted suggestions, history, linked issues, head files.
+// Review context: settings, guides, learnings and linked issues.
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -15,14 +15,10 @@ import type { Severity } from "./engines.ts";
 import { CONFIG_FILE, normalizeRules, parseRepoConfig, RULE_DEFAULTS } from "./repo-rules.ts";
 import type { RepoRules } from "./repo-rules.ts";
 
-// A pull request in gh's JSON shape (`gh pr view --json`); the forge adapters normalise theirs to the same fields.
 export type PrCommit = Partial<Omit<ForgePrCommit, "authors">> & { authors?: { login?: string; name?: string }[] };
-// The reviewed pull request: the forge's PullRequest (forges.ts) as far as a review needs it, plus the head it reviewed.
-// gh's JSON may omit the optional fields, and its commits can be partial.
 export type PullRequest = Pick<ForgePullRequest, "url" | "number" | "title" | "author" | "baseRefName" | "headRefName" | "changedFiles" | "additions" | "deletions">
   & Partial<Pick<ForgePullRequest, "body" | "headRefOid" | "headRepo" | "state" | "isDraft" | "updatedAt" | "labels">>
   & { files: ChangedFile[]; commits?: PrCommit[]; headSha?: string; isCrossRepository?: boolean };
-// Path filters, path instructions and skip rules (repo-rules.ts) are review settings too.
 export interface ReviewSettings extends RepoRules {
   maxFindings: number;
   diffChars: number;
@@ -32,47 +28,35 @@ export interface ReviewSettings extends RepoRules {
   postScores: boolean;
   postReview: boolean;
   postInlineSuggestions: boolean;
-  resolveFixed: boolean; // resolve our inline comments a later push fixed (only while inline suggestions are posted)
+  resolveFixed: boolean;
   commands: boolean;
-  overrides: boolean; // requested reviewers may override failing custom checks with /override (merge-checks.ts)
+  overrides: boolean;
   auto: boolean;
   profile: ReviewProfile;
   minSeverity: Severity;
   checks: CustomCheck[];
-  agentPrompts: boolean; // a collapsed "Prompt for AI agents" block in posted review and inline comments
-  // static analyzers run on the changed files (core/analyzers.ts)
+  agentPrompts: boolean;
   gitleaks: boolean;
   semgrep: boolean;
   trivy: boolean;
-  // learned rules (core/learned.ts): switch a suggested rule on once `promoteAfter` similar findings were pushed back on
-  // (off: suggest only), and switch a rule off when fewer than `ruleMinFixRate` % of at least `ruleMinSamples` findings
-  // tied to it were fixed (0: never)
   autoLearn: boolean;
   promoteAfter: number;
   ruleMinSamples: number;
   ruleMinFixRate: number;
-  // Related repositories searched for callers of changed exported symbols (core/related.ts): onboarded, same
-  // organization and provider, at most RELATED_MAX. Validated on save; filtered again at review time.
   related: string[];
-  rulesSource: RulesSource; // where AGENTS.md / CLAUDE.md / .codeotter.json are read from (see "Rules source" below)
+  rulesSource: RulesSource;
 }
-// A custom pre-merge check: a yes/no question (yes = pass) asked of the model owning the gates. "block" failures fail the
-// codeotter/checks commit status; "warn" failures only show; "off" is kept but not asked.
 export type CheckMode = "off" | "warn" | "block";
 export interface CustomCheck { name: string; instructions: string; mode: CheckMode; }
 export interface Guide { file: string; text: string; }
-// Per-repository posting toggles older installs kept in "guides" / "repoSettings" before repoSettings[repo].review.
 type LegacyPosting = { postScores?: boolean; postReview?: boolean; postInlineSuggestions?: boolean };
 export interface GitCommit { sha: string; fullSha?: string; message: string; body?: string; author?: string; date?: string; }
 export interface BaseCommit { sha: string; message: string; author: string; }
 export interface GitHistory { prCommits: GitCommit[]; baseCommits: BaseCommit[]; formatted?: string; }
-// A linked issue; Jira and Linear tickets (core/trackers.ts) carry their key ("ABC-123") and repo "jira" / "linear".
 export interface LinkedIssue { number: number; key?: string; repo: string; title: string; body: string; state: string; url: string; labels: string[]; }
 export const issueLabel = (i: Pick<LinkedIssue, "number" | "key">): string => i.key || `#${i.number}`;
 
 export const REVIEW_DEFAULTS: ReviewSettings = { maxFindings: 8, diffChars: 90000, contextLines: 16, reflectMin: 5, temperature: 0.2, postScores: true, postReview: true, postInlineSuggestions: true, resolveFixed: true, commands: true, overrides: false, auto: true, agentPrompts: true, gitleaks: false, semgrep: false, trivy: false, related: [], autoLearn: false, promoteAfter: 3, ruleMinSamples: 5, ruleMinFixRate: 20, profile: "balanced", minSeverity: "nit", checks: [], rulesSource: "base", ...RULE_DEFAULTS };
-// Review strictness: a profile supplies the defaults for maxFindings and reflectMin (values set explicitly still win)
-// and the tone of the language-model instructions (engines.ts).
 export type ReviewProfile = "chill" | "balanced" | "assertive";
 export const PROFILES: Record<ReviewProfile, Pick<ReviewSettings, "maxFindings" | "reflectMin">> = {
   chill: { maxFindings: 5, reflectMin: 7 },
@@ -83,16 +67,12 @@ const PROFILE_KEYS = ["maxFindings", "reflectMin"] as const;
 const isProfile = (v: unknown): v is ReviewProfile => typeof v === "string" && Object.hasOwn(PROFILES, v);
 const SEVERITY_ORDER: readonly Severity[] = ["nit", "low", "medium", "high"];
 const isSeverity = (v: unknown): v is Severity => SEVERITY_ORDER.includes(v as Severity);
-// Findings at or above the minimum severity: what gets posted to the pull request (the review page shows all).
 export const postable = <F extends { severity?: unknown }>(findings: F[], min: Severity = "nit"): F[] =>
   findings.filter((f) => SEVERITY_ORDER.indexOf(isSeverity(f.severity) ? f.severity : "low") >= SEVERITY_ORDER.indexOf(min));
-// Effective settings: defaults, then the profile's defaults, then whatever was set explicitly.
 export const resolveReview = (set: Partial<ReviewSettings>): ReviewSettings => {
   const profile = isProfile(set.profile) ? set.profile : REVIEW_DEFAULTS.profile;
   return { ...REVIEW_DEFAULTS, ...PROFILES[profile], ...set, profile };
 };
-// What a Repository settings save stores. maxFindings / reflectMin are kept only when they differ from both the profile
-// the page was loaded with and the profile being saved: an untouched value follows the profile, a moved one is explicit.
 export const storedReview = (current: ReviewSettings, sent: { [K in keyof ReviewSettings]?: unknown }): Partial<ReviewSettings> => {
   const next: Partial<ReviewSettings> = normalizeReview({ ...current, ...sent });
   for (const k of PROFILE_KEYS) {
@@ -100,16 +80,12 @@ export const storedReview = (current: ReviewSettings, sent: { [K in keyof Review
   }
   return next;
 };
-// Review settings are per repository (repoSettings[repo].review, from Repository settings). Repositories not yet saved
-// there fall back to the old install-wide "review" setting and the per-repository posting toggles kept in "guides".
 export const reviewConfig = async (repo = ""): Promise<ReviewSettings> => {
   const [global, guides, rs] = await Promise.all([store.getSetting("review"), repo ? store.getSetting("guides") : null, repo ? store.getSetting("repoSettings") : null]);
   if (!repo) return resolveReview(global || {});
   const g: GuideSetting & LegacyPosting = guides?.[repo] || {};
   const r: RepoSetting & LegacyPosting = rs?.[repo] || {};
   const legacy = Object.fromEntries((["postScores", "postReview", "postInlineSuggestions"] as const).map((k) => [k, g[k] ?? r[k]]).filter(([, v]) => v !== undefined)) as Partial<ReviewSettings>;
-  // A repository saved on Repository settings stores only explicit maxFindings / reflectMin: the old install-wide
-  // values must not pin them over its profile.
   const inherited: Partial<ReviewSettings> = { ...(global || {}) };
   if (r.review) for (const k of PROFILE_KEYS) delete inherited[k];
   return resolveReview({ ...inherited, ...legacy, ...r.review });
@@ -145,7 +121,6 @@ export const normalizeReview = (v: { [K in keyof ReviewSettings]?: unknown }): R
 export const PROMOTE_AFTER = [2, 3, 5, 8];
 export const RULE_MIN_SAMPLES = [3, 5, 10, 20];
 export const RULE_MIN_FIX_RATE = [0, 10, 20, 30, 50];
-// Untrusted (settings body, later a repository config file): at most 20 checks, each with instructions.
 export const normalizeChecks = (v: unknown): CustomCheck[] =>
   (Array.isArray(v) ? (v as unknown[]) : [])
     .map((x): CustomCheck | null => {
@@ -160,36 +135,15 @@ export const normalizeChecks = (v: unknown): CustomCheck[] =>
     .slice(0, 20)
     .map((x, i) => ({ ...x, name: x.name || `Check ${i + 1}` }));
 
-// Rules source: where a review reads its repository rules, the guides (AGENTS.md / CLAUDE.md) and `.codeotter.json`.
-// A per-repository setting (repoSettings[repo].review.rulesSource):
-//   "base" (default): every rule file is read from the base repository at the pull request's base branch.
-//   "head": a same-repository pull request also reads them at its head commit (by SHA), so a team can try a rule
-//           change on a branch before merging it. Fork pull requests always use "base": a fork is never read.
-// Even in head mode a pull request cannot loosen the rules it is reviewed under. What the head may change:
-//   guides            AGENTS.md / CLAUDE.md text: the head's copy of a file replaces the base's; a guide the head
-//                     deletes is still read from the base.
-//   pathInstructions  head entries are appended to the base's (base file, else Repository settings); none is removed.
-//   checks            head checks with a new name (case-insensitive) and mode warn/block are appended to the base's
-//                     (base file, else Repository settings); a head entry reusing a base name (to switch it off,
-//                     soften block to warn, or reword it) is ignored, and a check the head leaves out stays.
-// Every other `.codeotter.json` key (pathInclude, pathExclude, reviewDrafts and every skip rule, and any key added
-// later) is taken from the base only; the head's differing values are reported as `ignored`. Auto-review skip
-// decisions (queue.ts) never read the head.
 export type RulesSource = "base" | "head";
-// What a review took from the head: the commit, the rule files whose head copy differs from the base's, and the
-// `.codeotter.json` keys the head changed but the merge refused.
 export interface RulesFromHead { ref: string; files: string[]; ignored: string[] }
 const REF_SHA = /^[0-9a-f]{7,64}$/i;
-// The head commit a review may read rules at, or "" when it must use the base: head mode only, same repository only
-// (forge adapters name a fork's head repository in headRepo; gh says isCrossRepository, unknown counts as a fork),
-// and only by commit SHA so a cached file never changes under a push.
 export function headRulesRef(repo: string, pr: { headRepo?: string; isCrossRepository?: boolean; headRefOid?: string }, source: RulesSource = "base"): string {
   if (source !== "head") return "";
   const same = isForgeRepo(repo) ? pr.headRepo === repo : pr.isCrossRepository === false;
   return same && REF_SHA.test(pr.headRefOid || "") ? String(pr.headRefOid) : "";
 }
 
-// A repository file at one ref, exactly (null when missing), cached by repo + ref + path for ten minutes.
 const fileCache = new Map<string, { text: string | null; at: number }>();
 async function fileAt(repo: string, file: string, ref: string): Promise<string | null> {
   const key = `${repo}@${ref}:${file}`;
@@ -203,9 +157,6 @@ async function fileAt(repo: string, file: string, ref: string): Promise<string |
   return text;
 }
 
-// Repository review guides: AGENTS.md and/or CLAUDE.md at the repo root (both are used when both exist, since one is
-// often a stub pointing at the other). Detection is cached for 10 minutes; whether guides are used is a per-repository
-// setting ("guides": { "owner/name": { use: bool } }), defaulting to on when found.
 const GUIDE_FILES = ["AGENTS.md", "CLAUDE.md"];
 const GUIDE_CHARS = 20000;
 export const guideCache = new Map<string, { files: string[]; at: number }>();
@@ -255,9 +206,6 @@ export async function guideFor(repo: string, ref = "", contentRepo = repo): Prom
   return joinGuides(await Promise.all(files.map(async (f): Promise<[string, string]> => [f, await guideText(contentRepo, f, ref)])));
 }
 type RulesPr = { baseRefName?: string; headRepo?: string; isCrossRepository?: boolean; headRefOid?: string };
-// The guides a review of `pr` follows: the base branch's or, in head mode for a same-repository pull request, the
-// head's copies over them (see "Rules source" above). `fromHead` lists the guide files whose head copy is used.
-// `source` defaults to the repository's setting.
 export async function prGuide(repo: string, pr: RulesPr, source?: RulesSource): Promise<{ guide: Guide | null; fromHead: string[] }> {
   const base = pr.baseRefName || "";
   const head = headRulesRef(repo, pr, source ?? (await reviewConfig(repo)).rulesSource);
@@ -270,13 +218,8 @@ export async function prGuide(repo: string, pr: RulesPr, source?: RulesSource): 
   return { guide: joinGuides(parts), fromHead };
 }
 
-// `.codeotter.json` (schema in repo-rules.ts), read like the guides from the base repository at the base branch and,
-// in head mode, at a same-repository head (merged by mergeHeadConfig).
-// The file may also carry "checks" (custom pre-merge checks, CustomCheck[]), normalised by normalizeChecks.
 export type RepoConfig = Partial<RepoRules> & { checks?: CustomCheck[] };
 export const clearRepoConfigCache = () => fileCache.clear();
-// The repository's `.codeotter.json` at `ref` (the default branch when empty), cached with the other rule files.
-// `side` names the ref in a parse error ("head branch").
 export async function repoConfigFile(repo: string, ref = "", side = ""): Promise<RepoConfig | null> {
   if (!REPO_RE.test(repo)) throw new Error("Invalid repository");
   const text = await fileAt(repo, CONFIG_FILE, ref);
@@ -285,7 +228,7 @@ export async function repoConfigFile(repo: string, ref = "", side = ""): Promise
 const parseConfigFile = (text: string, side = ""): RepoConfig => {
   let rules: RepoConfig;
   try {
-    rules = parseRepoConfig(text); // throws on invalid JSON or a non-object
+    rules = parseRepoConfig(text);
   } catch (e) {
     throw side ? new Error(`${(e as Error).message} (${side})`) : e;
   }
@@ -294,8 +237,6 @@ const parseConfigFile = (text: string, side = ""): RepoConfig => {
   return rules;
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-// The base file with the head file's additive keys merged in, per "Rules source" above. `ui` supplies the base's path
-// instructions and checks when the base file does not set them, so a head entry never drops a Repository settings one.
 export function mergeHeadConfig(base: RepoConfig | null, head: RepoConfig | null, ui: { pathInstructions?: RepoRules["pathInstructions"]; checks?: CustomCheck[] } = {}): { config: RepoConfig | null; ignored: string[] } {
   if (!head) return { config: base, ignored: [] };
   const out: RepoConfig = { ...(base || {}) };
@@ -314,8 +255,6 @@ export function mergeHeadConfig(base: RepoConfig | null, head: RepoConfig | null
   }
   return { config: Object.keys(out).length ? out : null, ignored };
 }
-// Repository settings with the file's keys over them. `pr` names the base branch and, in head mode (`ui.rulesSource`),
-// a same-repository head commit; `fromHead` is set when the head's `.codeotter.json` differs from the base's.
 export async function effectiveRules(repo: string, ui: Partial<RepoRules> & { checks?: CustomCheck[]; rulesSource?: RulesSource }, pr: RulesPr = {}): Promise<RepoRules & { checks?: CustomCheck[]; configFile: string[] | null; fromHead: RulesFromHead | null }> {
   const baseRef = pr.baseRefName || "";
   let file = await repoConfigFile(repo, baseRef);
@@ -339,7 +278,6 @@ export function normalizeLearningList(list: unknown): string[] {
   ].slice(-50);
 }
 
-// A learning's id: stable across saves, the key of its health record (core/learned.ts) and of findings tied to it.
 export const ruleId = (text: string): string => createHash("sha256").update(String(text).trim()).digest("hex").slice(0, 12);
 
 export async function getRepoLearnings(repo: string): Promise<string[]> {
@@ -359,7 +297,6 @@ export async function setRepoLearnings(repo: string, list: unknown): Promise<str
   return normalized;
 }
 
-// Fixes this repository's authors applied from CodeOtter suggestions ("[file] title"), most recent last, capped at 30.
 export async function getRepoAccepted(repo: string): Promise<string[]> {
   return repo ? normalizeLearningList((await store.getSetting("repoSettings"))?.[repo]?.accepted ?? []) : [];
 }
@@ -458,7 +395,6 @@ export function parseLinkedIssueRefs(baseRepo: string, pr: Partial<Pick<PullRequ
   return out.slice(0, 3);
 }
 
-// Forge issues ("Closes #123") and Jira / Linear tickets named in the title, branch or description.
 export async function fetchLinkedIssues(baseRepo: string, pr: Partial<Pick<PullRequest, "number" | "title" | "body" | "headRefName">> | null | undefined): Promise<LinkedIssue[]> {
   const [issues, tickets] = await Promise.all([fetchForgeIssues(baseRepo, pr), linkedTickets(pr).catch(() => [])]);
   return [...issues, ...tickets];
@@ -492,7 +428,6 @@ async function fetchForgeIssues(baseRepo: string, pr: Partial<Pick<PullRequest, 
 }
 interface RawIssue { number?: number | string; title?: string; body?: string | null; state?: string; url?: string; labels?: unknown; }
 
-// Head-revision text of changed files, for dynamic context. Capped in count and size; a file that fails is skipped.
 export async function headFileTexts(pr: PullRequest, paths: string[], max = 25, maxChars = 400000, ref = pr.headRefOid || pr.headRefName): Promise<Map<string, string>> {
   const repo = pr.headRepo || repoOf(pr);
   const texts = new Map<string, string>();

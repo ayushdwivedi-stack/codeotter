@@ -1,22 +1,4 @@
-// Per-service guard for calls to git servers, model providers and issue trackers: request spacing, the service's own
-// rate-limit answers, and a circuit breaker. Every outbound call names a service key:
-//   github                     GitHub REST and the gh CLI
-//   <forge kind>:<origin>      gitea:https://git.example.com, gitlab:https://gitlab.com, bitbucket:..., azure:...
-//   llm:<provider>             the language model provider (anthropic, openai, ollama, custom, a local model id...)
-//   s1:<provider>              the System One provider
-//   tracker:<host>             Jira or Linear
-// Limits come from LIMITS[key], else LIMITS[<family>] (the part before the first ":"), else DEFAULT_LIMIT. Add a row to
-// LIMITS to limit a service; nothing else changes.
-//
-// Per key:
-// - spacing: request starts are at least `minGapMs` apart (0: no spacing);
-// - pause: an answer with Retry-After (403, 429, 503), or a rate-limit remaining count of 0 with a reset time, holds later
-//   calls until then;
-// - breaker: `failures` service failures in a row (5xx, 429 without Retry-After, network error, time-out) open it; calls
-//   then fail at once for `coolMs`, after which one call is let through and its outcome closes or reopens it. Any other
-//   answer, a 404 included, means the service is up and resets the count.
-// A call that would wait longer than `maxWaitMs` fails at once instead; the queue retries reviews later.
-
+// Rate limits and circuit breaker for outbound calls.
 export interface Limit {
   minGapMs: number;
   failures: number;
@@ -24,18 +6,15 @@ export interface Limit {
   maxWaitMs: number;
 }
 export const DEFAULT_LIMIT: Limit = { minGapMs: 0, failures: 5, coolMs: 30_000, maxWaitMs: 60_000 };
-// Per-service overrides, by full key or by family.
 const LIMITS: Record<string, Partial<Limit>> = {};
 
-// "ok": the service answered. "fail": a service failure. "none": says nothing about the service (the caller cancelled).
-// A number: ok, but hold calls until that time (epoch ms).
 export type Outcome = "ok" | "fail" | "none" | number;
 
 interface State {
-  next: number; // earliest start for the next call (spacing and pauses)
+  next: number;
   fails: number;
-  openUntil: number; // 0: closed
-  probing: boolean; // half-open: one call is out
+  openUntil: number;
+  probing: boolean;
 }
 let states = new Map<string, State>();
 
@@ -56,11 +35,9 @@ const stateOf = (key: string): State => {
 };
 const secs = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-// A caller's cancel (AbortError) says nothing about the service; anything else thrown (network error, time-out) is a failure.
 const cancelled = (e: unknown): Outcome => (e instanceof Error && e.name === "AbortError" ? "none" : "fail");
 
-// Run `call` under the key's limits. `judge` classifies a value the call returned; a thrown error is a service failure
-// unless `judgeError` says otherwise.
+/** Runs `call` under the limits and circuit breaker of `key`. */
 export async function guarded<T>(key: string, label: string, call: () => Promise<T>, judge: (v: T) => Outcome = () => "ok", judgeError: (e: unknown) => Outcome = cancelled): Promise<T> {
   const lim = limitFor(key);
   const s = stateOf(key);
@@ -75,7 +52,6 @@ export async function guarded<T>(key: string, label: string, call: () => Promise
     if (probe) s.probing = false;
     throw new Error(`${label} rate limit: try again in ${secs(start - now)} s`);
   }
-  // only spacing moves `next` forward here; with none, a pause is the only thing that can hold the key
   if (lim.minGapMs) s.next = start + lim.minGapMs;
   if (start > now) await sleep(start - now);
   let v: T;
@@ -101,8 +77,7 @@ function record(s: State, lim: Limit, outcome: Outcome, probe: boolean): void {
   if (typeof outcome === "number") s.next = Math.max(s.next, outcome);
 }
 
-// Retry-After (seconds or an HTTP date), else a rate-limit remaining count of 0 with its reset (epoch seconds, as GitHub
-// and GitLab send, or seconds from now), as an epoch-ms time; 0 when the answer sets no pause.
+/** Epoch milliseconds to hold calls until, or 0. */
 export function pauseUntil(res: Response, now = Date.now()): number {
   const after = res.headers.get("retry-after");
   if (after && [403, 429, 503].includes(res.status)) {
@@ -124,7 +99,6 @@ export function judgeResponse(res: Response): Outcome {
   return res.status >= 500 || res.status === 429 ? "fail" : "ok";
 }
 
-// fetch under the key's limits.
 export function guardedFetch(key: string, label: string, url: string | URL, init?: RequestInit): Promise<Response> {
   return guarded(key, label, () => fetch(url, init), judgeResponse);
 }

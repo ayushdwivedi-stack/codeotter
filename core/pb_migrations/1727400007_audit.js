@@ -1,4 +1,4 @@
-// Audit log: append-only security and configuration events (core/audit.ts). Superuser-only: no API rules.
+// Creates the audit collection.
 migrate(
   (app) => {
     const c = new Collection({

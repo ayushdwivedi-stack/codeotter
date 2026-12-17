@@ -1,5 +1,4 @@
-// The review engines: System One scores and gates, the language-model prompt, reflection and judge(), which runs the review
-// agent (agent.ts) for every language model.
+// The review engines: prompts, scoring and normalising.
 import { askModel, askSystemOne } from "./models.ts";
 import { readsFiles, runReviewAgent } from "./agent.ts";
 import type { AgentLog } from "./agent.ts";
@@ -15,28 +14,25 @@ import type { LlmConfig, S1Answers, S1Config, S1Questions } from "./models.ts";
 import type { OutsideImpact } from "./diff.ts";
 import type { CustomCheck, GitHistory, Guide, LinkedIssue, PullRequest, ReviewSettings } from "./context.ts";
 
-// A finding after deriveSuggestionFromDetail(): every field normalised, model text stripped of HTML comments.
 export type Severity = "high" | "medium" | "low" | "nit";
 export interface Finding {
   file: string;
   line?: number;
-  startLine?: number; // a suggestion replacing startLine..line
+  startLine?: number;
   severity: Severity;
   title: string;
   detail: string;
   suggestion?: string;
   dismissed?: boolean;
-  confidence?: number; // 0..1, from reflection or System One
-  hunk?: string; // the diff hunk at the finding, attached when the review is stored (for agent prompts)
-  analyzer?: AnalyzerId; // a static analyzer result the language model confirmed
-  rule?: string; // ruleId() of the team learning the finding enforces (learned rules count its outcome)
+  confidence?: number;
+  hunk?: string;
+  analyzer?: AnalyzerId;
+  rule?: string;
 }
 export type Verdict = "approve" | "comment" | "request_changes";
-// `mode` marks a repository's custom check (id `check_<n>`); built-in gates have none.
 export interface Gate { id: string; label: string; yes: number; pass: boolean; mode?: "warn" | "block"; }
 export interface WalkthroughItem { file: string; change: string; }
 export interface IncrementalCommit { sha: string; message: string; author?: string; }
-// What a re-review knows about the previous one (built in review.ts, read by the prompts).
 export interface IncrementalContext {
   prevSha: string;
   headSha: string;
@@ -47,7 +43,6 @@ export interface IncrementalContext {
   promptBlock: string;
 }
 
-// Score rubrics (5 levels, index 0..4, mapped to 0..100) and merge gates (yes/no). `risk` gates pass when the answer is no.
 export const S1_SCORES: Record<"quality" | "correctness_risk" | "test_coverage" | "readability" | "pr_hygiene" | "blast_radius", string[]> = {
   quality: ["Broken or wrong", "Works but sloppy", "Acceptable", "Clean and idiomatic", "Exemplary"],
   correctness_risk: ["No realistic way to break anything", "Low risk", "Moderate risk of regressions", "High risk of regressions", "Very likely to break production"],
@@ -56,11 +51,9 @@ export const S1_SCORES: Record<"quality" | "correctness_risk" | "test_coverage" 
   pr_hygiene: ["Unclear title and description, mixed concerns", "Weak description or scope", "Adequate", "Well described and focused", "Exemplary title, description and scope"],
   blast_radius: ["Isolated change with no downstream effect", "Small local impact", "Moderate impact on nearby modules", "Wide impact across several areas", "System-wide or critical-path impact (auth, payments, migrations, deploy)"],
 };
-// Score keys: the five review scores plus blast radius (System One owns all six when configured).
 export type ScoreKey = keyof typeof S1_SCORES;
 export type ReviewScoreKey = Exclude<ScoreKey, "blast_radius">;
 export type Scores = Record<ReviewScoreKey, number>;
-// judge(): the language model's review, normalised. blastRadius only when it was asked for scores.
 export interface Judgement {
   summary: string;
   verdict: Verdict;
@@ -68,7 +61,7 @@ export interface Judgement {
   blastRadius?: number;
   findings: Finding[];
   walkthrough: WalkthroughItem[];
-  checks?: Gate[]; // custom checks, only when the language model was asked for them (no System One model)
+  checks?: Gate[];
 }
 export interface S1Progress { readyScores: Partial<Record<ScoreKey, number>>; gates: Gate[]; done: boolean; }
 export type GateDef = { id: string; label: string; q: string; risk: boolean; needsGuide?: boolean; needsIssues?: boolean; mode?: "warn" | "block" };
@@ -83,13 +76,10 @@ export const S1_GATES: GateDef[] = [
   { id: "guidelines", label: "Repository guidelines", q: "The change violates the repository's review guidelines.", risk: true, needsGuide: true },
   { id: "issue_requirements", label: "Issue requirements", q: "Does the pull request diff fulfill the requirements and acceptance criteria described in the linked issue(s)?", risk: false, needsIssues: true },
 ];
-// A repository's custom checks as gate definitions: "off" checks are skipped; the id keeps the check's position in the list.
 export function customGates(checks: CustomCheck[] = []): GateDef[] {
   return checks.flatMap((ch, i): GateDef[] => (ch.mode === "off" ? [] : [{ id: `check_${i}`, label: ch.name, q: ch.instructions, risk: false, mode: ch.mode }]));
 }
 const toGate = (g: GateDef, yes: number): Gate => ({ id: g.id, label: g.label, yes: Math.round(yes * 100) / 100, pass: g.risk ? yes < 0.5 : yes >= 0.5, ...(g.mode ? { mode: g.mode } : {}) });
-// What System One is asked: the score rubrics, the built-in gates that apply, then the custom checks (all noul gates).
-// askSystemOne() chunks these for local runtimes that answer only maxQuestions per request.
 export function s1Questions(c: Pick<S1Config, "local">, guide: Guide | null, linkedIssues: LinkedIssue[] = [], checks: CustomCheck[] = []): { questions: S1Questions; gates: GateDef[] } {
   const questions: S1Questions = {};
   for (const [k, levels] of Object.entries(S1_SCORES)) questions[`score_${k}`] = { type: "score", instructions: `Rate the pull request's ${k.replace("_", " ")}.`, criteria: levels };
@@ -156,12 +146,9 @@ function s1State(pr: PullRequest, diff: string, c: S1Config, guide: Guide | null
     diff: compressDiff(diff, c.contextChars || 80000).diff,
   };
 }
-// What a small-context System One model reads instead of the head of the raw diff: the whole change in outline (every file
-// with its line counts, tests, areas), then the largest hunks until the budget runs out. The model makes every call.
 export function changeDigest(pr: Pick<PullRequest, "title" | "body" | "files" | "changedFiles" | "additions" | "deletions">, diff: string, maxChars: number): string {
   const facts = blastRadius(pr.files || []);
   const files = [...(pr.files || [])].sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions));
-  // gh lists at most 100 files; the pull request's own totals are exact
   const total = Math.max(files.length, Number(pr.changedFiles) || 0);
   const add = Number(pr.additions) || files.reduce((n, f) => n + f.additions, 0);
   const del = Number(pr.deletions) || files.reduce((n, f) => n + f.deletions, 0);
@@ -189,8 +176,6 @@ export function changeDigest(pr: Pick<PullRequest, "title" | "body" | "files" | 
   return out.slice(0, maxChars);
 }
 
-// Fast triage's scores: System One rates the whole change on two rubrics from the digest, as 0-100. review.ts publishes
-// them; bin/calibrate-triage.ts runs the same function over past pull requests, with its answer cache as `ask`.
 export async function scoreTriage(pr: PullRequest, diff: string, c: S1Config, ask: (state: Record<string, unknown>, questions: S1Questions, c: S1Config) => Promise<S1Answers> = askSystemOne): Promise<{ risk: number; blast: number }> {
   const state = { pull_request: changeDigest(pr, diff, c.contextChars || 12000) };
   const questions: S1Questions = {};
@@ -225,7 +210,6 @@ export async function scoreWithSystemOne(pr: PullRequest, diff: string, c: S1Con
     try {
       a = await ask(state);
     } catch (err) {
-      // A hosted model over its input limit: retry once with the compact digest local models get.
       if (c.local || !/max_tokens_exceeded/.test((err as Error).message)) throw err;
       a = await ask({ pull_request: changeDigest(pr, diff, Math.min(c.contextChars || 12000, 12000)), ...(state.sandbox_test_run ? { sandbox_test_run: state.sandbox_test_run } : {}) });
     }
@@ -240,9 +224,7 @@ export async function scoreWithSystemOne(pr: PullRequest, diff: string, c: S1Con
   return { scores, gates };
 }
 
-// CodeReviewer writes a comment for every hunk, including questions and style remarks. System One reads each comment with
-// its hunk and keeps only those that name a concrete problem in the change. Fails the review if System One fails.
-const S1_FINDING_MIN = 0.7; // accuracy over coverage: keep a comment only when System One is clearly confident
+const S1_FINDING_MIN = 0.7;
 const S1_FINDING_CHECK = "The review comment points to a concrete problem in this code change (a bug, broken or missing behaviour, a security issue, or a missing test for changed logic). Answer no for questions, guesses, style or naming preferences, and comments the code change does not support.";
 export async function verifyFindingsWithSystemOne(findings: Finding[], s1: S1Config, onProgress: ((done: number, total: number, kept: number) => void) | null = null): Promise<(Finding & { confidence: number })[]> {
   const kept: (Finding & { confidence: number })[] = [];
@@ -265,9 +247,6 @@ export async function verifyFindingsWithSystemOne(findings: Finding[], s1: S1Con
 }
 
 // <fixed-check>
-// Which prior findings the push since the last review fixed. The re-review no longer reporting a finding only makes it a
-// candidate; a model reads each candidate against the delta diff: System One answers yes/no per finding, else the language
-// model answers for all of them in one JSON reply. Only findings judged fixed come back; a failed answer throws.
 const S1_FIXED_CHECK = "The code change fixes the problem the review comment describes.";
 const S1_FIXED_MIN = 0.5;
 const BLANK = "\n\n";
@@ -338,11 +317,10 @@ function findFileLineInDiff(file: string, diff: string): number {
   return 0;
 }
 
-// Untrusted input (model output, stored or posted findings): anything goes in, a normalised Finding comes out.
 export type RawFinding = { [field: string]: unknown } | null | undefined;
 export function deriveSuggestionFromDetail(raw: unknown, diff = ""): Finding {
   const f = raw as RawFinding;
-  const str = (x: unknown, max: number): string => String(x ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").slice(0, max); // no HTML comments: they could forge CodeOtter's own comment markers
+  const str = (x: unknown, max: number): string => String(x ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").slice(0, max);
   const SEV_MAP: Record<string, Severity> = {
     blocker: "high",
     major: "medium",
@@ -358,7 +336,6 @@ export function deriveSuggestionFromDetail(raw: unknown, diff = ""): Finding {
   const title = str(f?.title, 300).trim();
   let detail = str(f?.detail, 4000);
 
-  // 1. Determine target line in new file
   let line = Number.isFinite(Number(f?.line)) && Number(f?.line) > 0 ? Math.round(Number(f?.line)) : 0;
   if (!line && detail) {
     const hunkMatch = detail.match(/@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@([^\n]*)\n([\s\S]*)/);
@@ -387,10 +364,8 @@ export function deriveSuggestionFromDetail(raw: unknown, diff = ""): Finding {
     line = findFileLineInDiff(file, diff);
   }
 
-  // 2. Determine replacement suggestion snippet (without markdown backticks)
   let suggestion = "";
   if (typeof f?.suggestion === "string" && f.suggestion.trim()) {
-    // leading blank lines and trailing space go; the first line keeps its indentation (the suggestion is committed as is)
     suggestion = f.suggestion
       .replace(/^(?:[ \t]*\r?\n)+/, "")
       .trimEnd()
@@ -428,7 +403,6 @@ export function deriveSuggestionFromDetail(raw: unknown, diff = ""): Finding {
   return {
     file,
     ...(line > 0 ? { line } : {}),
-    // A suggestion that replaces lines startLine..line (multi-line); absent means it replaces `line` only.
     ...(line > 0 && startLine > 0 && startLine < line && line - startLine < 200 ? { startLine } : {}),
     severity,
     title,
@@ -441,19 +415,16 @@ export function deriveSuggestionFromDetail(raw: unknown, diff = ""): Finding {
   };
 }
 
-// Strictness instructions per review profile (Repository settings); balanced is the long-standing behaviour.
 const PROFILE_PROMPT: Record<ReviewSettings["profile"], string> = {
   chill: "Profile: chill. Report only high and medium severity problems: defects, security issues, data loss, broken contracts. No nitpicks, style, naming or low-severity findings; when unsure, leave it out. Fewer findings is better.",
   balanced: "",
   assertive: "Profile: assertive. Report every real problem, including low-severity issues and nitpicks (style, naming, readability, missing tests, docs); use the full findings budget when the diff warrants it.",
 };
 export function prompt(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSettings = REVIEW_DEFAULTS, guide: Guide | null = null, wantScores = true, gitHistory: GitHistory | null | undefined = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: GateDef[] = [], analyzers: AnalyzerResult[] = [], sandbox: SandboxRun | null = null, files = false): string {
-  // a local model keeps room in its context for the files it reads
   const diffBudget = Math.min(r.diffChars, c.contextChars ? Math.floor(c.contextChars * (files ? 0.7 : 1)) : Infinity);
   const checksBlock = checks.length
     ? `\nRepository pre-merge checks (answer each from the diff and description in "checks": true = yes, false = no):\n${checks.map((g) => `- ${g.id}: ${g.q}`).join("\n")}\n`
     : "";
-  // cross-repository usages: a tenth of a local model's context, else up to 6000 characters
   const related = (outsideImpact?.relatedFormatted || "").slice(0, c.contextChars ? Math.floor(c.contextChars / 10) : 6000);
   const outsideBlock = [outsideImpact?.formatted, related].filter(Boolean).map((b) => `\n${b}\n`).join("");
   const issueBlock = linkedIssues?.length
@@ -485,8 +456,6 @@ ${compressDiff(diff, diffBudget).diff}`;
 }
 
 // <reflect>
-// Self-reflection: a second pass of the same model scores each finding 0-10 against the diff, as a skeptical reviewer.
-// Findings below the configured minimum are dropped; the rest are ordered by that score. A failed pass fails the review.
 export async function reflectFindings(pr: Pick<PullRequest, "number" | "title">, diff: string, c: LlmConfig, r: Pick<ReviewSettings, "diffChars" | "reflectMin">, findings: Finding[]): Promise<(Finding & { confidence: number })[]> {
   const list = findings.map((f, i) => `${i}. [${f.severity}] ${f.file}${f.line ? `:${f.line}` : ""}: ${f.title}\n${String(f.detail || "").slice(0, 800)}${f.suggestion ? `\nSuggested code:\n${f.suggestion.slice(0, 600)}` : ""}`).join("\n\n");
   const text = await askModel(`You are checking another reviewer's findings on pull request #${pr.number} (${pr.title}). For each finding, score 0-10 how sure you are that it names a real, concrete problem that this diff introduces or leaves broken and that the author should fix: 0 = wrong, not supported by the diff, or a question or style preference; 5 = plausible but unproven; 10 = certain defect. A suggested fix that is wrong lowers the score. Reply with ONLY a JSON object: {"scores":[{"index":0,"score":0-10,"why":"one sentence"}]}
@@ -511,24 +480,20 @@ ${compressDiff(diff, Math.min(r.diffChars, c.contextChars || Infinity)).diff}`, 
 }
 // </reflect>
 
-// What a review run hands the agent besides the prompt.
 export interface AgentAccess { files?: RepoFiles | null; note?: string; log?: AgentLog | null; secrets?: string[] }
-// A field small models write as JSON text.
 const unpacked = (v: unknown): unknown => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return v; } };
 const listOf = (v: unknown): unknown[] => { const x = unpacked(v); return Array.isArray(x) ? x : []; };
 export async function judge(pr: PullRequest, diff: string, c: LlmConfig, r: ReviewSettings = REVIEW_DEFAULTS, guide: Guide | null = null, wantScores = true, gitHistory: GitHistory | null | undefined = null, onProgress: ((partial: Partial<Judgement>) => void) | null = null, linkedIssues: LinkedIssue[] = [], learnings: string[] = [], incrementalCtx: IncrementalContext | null = null, outsideImpact: OutsideImpact | null = null, accepted: string[] = [], checks: CustomCheck[] = [], analyzers: AnalyzerResult[] = [], sandbox: SandboxRun | null = null, access: AgentAccess = {}): Promise<Judgement> {
-  const perHunk = c.api === "codereviewer"; // always runs next to System One, which owns scores and checks and verifies its comments
+  const perHunk = c.api === "codereviewer";
   const checkDefs = perHunk ? [] : customGates(checks);
   const n = (x: unknown): number => Math.max(0, Math.min(100, Math.round(Number(x)) || 0));
-  const str = (x: unknown, max: number): string => String(x ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").slice(0, max); // no HTML comments: they could forge CodeOtter's own comment markers
+  const str = (x: unknown, max: number): string => String(x ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").slice(0, max);
   const scoreKeys: ScoreKey[] = ["quality", "correctness_risk", "test_coverage", "readability", "pr_hygiene", "blast_radius"];
   const wanted = wantScores && !perHunk ? scoreKeys : [];
   const reviewed = perHunk ? incrementalCtx?.deltaDiff || diff : diff;
-  // "rule": a learning's number in the prompt, kept only when it names one, stored as that learning's id
   const ruleOf = (f: unknown) => { const i = Number((f as { rule?: unknown } | null)?.rule); return Number.isInteger(i) && i >= 1 && i <= learnings.length ? ruleId(learnings[i - 1]) : ""; };
-  // Model output: every field is checked or coerced here before it is stored. What it throws goes back to the model.
   const accept = (out: Record<string, unknown>): Judgement => {
-    if (!/[\p{L}\p{N}]/u.test(str(out.summary, 100))) throw new Error(`${c.provider}/${c.model} returned a review without a summary`); // "…" is the prompt's own placeholder
+    if (!/[\p{L}\p{N}]/u.test(str(out.summary, 100))) throw new Error(`${c.provider}/${c.model} returned a review without a summary`);
     const scores = (unpacked(out.scores) || {}) as Record<string, unknown>;
     const missing = wanted.filter((k) => scores[k] === null || scores[k] === "" || !Number.isFinite(Number(scores[k])));
     if (missing.length) throw new Error(`${c.provider}/${c.model} returned no usable scores for: ${missing.join(", ")}`);
@@ -542,7 +507,6 @@ export async function judge(pr: PullRequest, diff: string, c: LlmConfig, r: Revi
     if (unanswered.length) throw new Error(`${c.provider}/${c.model} did not answer the pre-merge check(s): ${unanswered.join(", ")}`);
     let findings: Finding[] = listOf(out.findings).slice(0, 20).map((f) => { const d = deriveSuggestionFromDetail(f, reviewed); delete d.rule; const rule = ruleOf(f); return rule ? { ...d, rule } : d; });
     if (r.profile === "chill" && !perHunk) findings = findings.filter((f) => f.severity === "high" || f.severity === "medium");
-    // an analyzer tag only for a tool that reported on this file
     findings = findings.map(({ analyzer, ...f }) => (analyzer && analyzers.some((a) => a.analyzer === analyzer && a.file === f.file) ? { ...f, analyzer } : f));
     return {
       summary: str(out.summary, 2500),

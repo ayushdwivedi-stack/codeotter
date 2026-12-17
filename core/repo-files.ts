@@ -1,6 +1,4 @@
-// The reviewed commit as the review agent sees it: read, search and list, nothing else. The commit is fetched into a
-// temporary repository and never checked out, so no file, hook or filter of the pull request runs; git plumbing reads blobs
-// by name from a fixed list of the commit's files. Paths the repository's filters exclude are not on that list.
+// The reviewed commit as the review agent reads it.
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,10 +20,9 @@ const MAX_MATCHES = 60;
 const MAX_ENTRIES = 200;
 const MAX_BYTES = 8 * 1024 * 1024;
 
-// Read-only git in `dir`: no host configuration, no credentials, no pager. Exit code 1 of `git grep` means no match.
 function gitIn(dir: string, home: string, args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((res, rej) => {
-    const env = { ...gitFetchEnv({ url: "", header: "", ref: "" }, home), GIT_DIR: join(dir, ".git"), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" }; // GIT_DIR: git never walks up to another repository
+    const env = { ...gitFetchEnv({ url: "", header: "", ref: "" }, home), GIT_DIR: join(dir, ".git"), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" };
     execFile(process.env.CODEOTTER_GIT || "git", ["--literal-pathspecs", "-C", dir, ...args], { env, maxBuffer: MAX_BYTES, timeout: 20000, windowsHide: true, ...(signal ? { signal } : {}) }, (e, out, err) => {
       if (!e || (args[0] === "grep" && e.code === 1)) return res(out);
       rej(new Error(String(err || e.message).trim().split("\n")[0].slice(0, 300)));
@@ -34,10 +31,8 @@ function gitIn(dir: string, home: string, args: string[], signal?: AbortSignal):
 }
 const clean = (path = ""): string => path.trim().replace(/\\/g, "/").replace(/^(\.?\/)+/, "").replace(/\/+$/, "").replace(/^\.$/, "");
 
-// Opens a commit already present in the repository at `dir`.
 export async function openCommit(dir: string, sha: string, filters: Filters, { home = dir, signal, close = () => {} }: { home?: string; signal?: AbortSignal; close?: () => void } = {}): Promise<RepoFiles> {
   if (!/^[0-9a-f]{40,64}$/i.test(sha)) throw new Error("Not a commit SHA");
-  // regular files only: no symbolic links, no submodules
   const files = new Set((await gitIn(dir, home, ["ls-tree", "-r", "-z", sha], signal)).split("\0").flatMap((line) => {
     const m = /^100\d{3} blob [0-9a-f]+\t([\s\S]+)$/.exec(line);
     return m && pathAllowed(m[1], filters) ? [m[1]] : [];
@@ -78,7 +73,6 @@ export async function openCommit(dir: string, sha: string, filters: Filters, { h
   };
 }
 
-// Fetches the pull request's head and opens it. close() removes the temporary repository.
 export async function fetchRepoFiles(src: FetchSource, sha: string, filters: Filters, signal?: AbortSignal): Promise<RepoFiles> {
   const base = mkdtempSync(join(tmpdir(), "codeotter-files-"));
   const close = () => { try { rmSync(base, { recursive: true, force: true, maxRetries: 3 }); } catch {} };

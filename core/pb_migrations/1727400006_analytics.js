@@ -1,6 +1,4 @@
-// Analytics events, one row each: a finished review run (tokens, cost, duration, findings, gates, suggestions posted
-// and applied) or a suggestion outcome (posted later by hand, dismissed into a learning). `data` holds the event JSON;
-// kind, repo, url and at are copies for filters.
+// Creates the analytics collection.
 migrate(
   (app) => {
     const c = new Collection({

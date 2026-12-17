@@ -1,7 +1,4 @@
-// Audit log: an append-only record of security- and configuration-relevant events (sign-in, accounts, invites, settings,
-// providers, repositories, posted reviews, comment commands, local models). Secret values never reach it: a settings save
-// is recorded as the fields it sent, and a field named like a secret, token, key, password or PEM is stored as a mask.
-// Who did it comes from the request (gate() runs the route inside withActor) or from the caller (auto-review, commands).
+// The audit log.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AUDIT_DAYS, AUDIT_MAX } from "./config.ts";
 import { auditStore, PB_URL, store } from "./store.ts";
@@ -22,21 +19,15 @@ export const AUDIT_ACTIONS = [
   "mcp-token.create", "mcp-token.revoke",
 ] as const;
 
-// <audit-actor>
 const actors = new AsyncLocalStorage<Actor>();
 export const withActor = <T>(actor: Actor, fn: () => T): T => actors.run(actor, fn);
 export const currentActor = (fallback: Actor = SYSTEM): Actor => actors.getStore() || fallback;
-// A gate()-allowed viewer as an actor: the account, else the anonymous owner of bootstrap or PR_SCORER_RECOVERY=1.
 export const actorOf = (user: { id: string; name: string } | null | undefined): Actor =>
   user ? { id: user.id, name: user.name } : process.env.PR_SCORER_RECOVERY === "1" ? { id: "recovery", name: "recovery" } : { id: "anonymous-bootstrap", name: "anonymous-bootstrap" };
-// </audit-actor>
-// The organization of a repository id (owner, or <prefix>~owner); "" for instance-wide events.
 export const orgOfRepo = (repo: string) => (repo.includes("/") ? repo.split("/")[0] : "");
 
-// <audit-mask>
 export const MASK = "••••";
 const SECRET_KEY = /secret|token|passw|pem|key/i;
-// Echoed back by settings dialogs, never set by the user.
 const NOISE_KEY = /^(webhookUrl|webhookStatus|forwardStatus|forwardStatusText|callback|llmStatus|status|noGuides|edited|loaded\w*)$/;
 type Scalar = string | number | boolean;
 const clip = (s: string, n = 160) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -53,8 +44,7 @@ function flatten(x: unknown, path: string, out: Record<string, Scalar>) {
   if (isObj(x)) { for (const [k, v] of Object.entries(x)) flatten(v, path ? `${path}.${k}` : k, out); return; }
   out[path] = typeof x === "string" ? clip(x) : typeof x === "number" || typeof x === "boolean" ? x : clip(String(x));
 }
-// What a settings save sent, as "section.field" -> value, secrets masked and blanks ("keep the stored value") left out.
-// A table posts every row with the edited one marked: only that row counts, as "section.row.field".
+/** Masks every field named like a secret. */
 export function settingsChanges(body: Record<string, unknown>): Record<string, Scalar> {
   const out: Record<string, Scalar> = {};
   for (const [section, v] of Object.entries(body)) {
@@ -70,10 +60,9 @@ export function settingsChanges(body: Record<string, unknown>): Record<string, S
   }
   return out;
 }
-// </audit-mask>
 
 let appended = 0;
-// Never throws: a failed audit write is logged and the audited operation goes on.
+/** Never throws: a failed write is logged. */
 export async function audit(actor: Actor | null, action: string, target: string, detail: Record<string, unknown> = {}, org = ""): Promise<void> {
   const a = actor || currentActor();
   const entry: AuditEntry = { at: new Date().toISOString(), actor: a.id, actorName: clip(a.name, 120), action, target: clip(String(target), 300), org, detail };
@@ -84,10 +73,8 @@ export async function audit(actor: Actor | null, action: string, target: string,
     console.warn(`[audit] ${action} ${target}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
-// Retention: the newest `max` entries, none older than `days`.
 export const trimAudit = ({ max = AUDIT_MAX, days = AUDIT_DAYS, now = Date.now() } = {}) => auditStore.trim(max, new Date(now - days * 86400000).toISOString());
 
-// Settings route hooks: one entry per save or row action, named by page.
 const PAGE_ACTION: Record<string, string> = { repos: "repositories.update", repo: "repository-settings.update", model: "model-provider.update", git: "git-provider.update", oauth: "auth-provider.update", accounts: "account.update", trackers: "issue-tracker.update", mcp: "mcp-token.create" };
 const ROW_ACTION: Record<string, string> = { download: "local-model.download", use: "local-model.use", delete: "local-model.delete", uninvite: "invite.remove" };
 const PAGE_ROW_ACTION: Record<string, Record<string, string>> = { analyzers: { download: "analyzer.download", delete: "analyzer.delete" }, mcp: { revoke: "mcp-token.revoke" } };
@@ -103,9 +90,7 @@ export async function auditSettings(page: string, body: Record<string, unknown>,
   if (Object.keys(fields).some((k) => /webhookSecret$/.test(k))) await audit(null, "webhook-secret.update", target, { page }, org);
 }
 export async function auditAction(page: string, id: string, body: Record<string, unknown>, scope: { repo?: string } = {}) {
-  // tests and listings change nothing; connect only starts the GitHub App flow, whose callback is audited
   if (id === "test" || id === "probe" || id === "connect" || id === "listmodels" || id.startsWith("test")) return;
-  // a learned rule's row action on Repository settings: the repository, the rule id and what was done
   if (page === "repo" && scope.repo) return audit(null, "rule.update", scope.repo, { page, action: id, rule: String(body.item || "") }, orgOfRepo(scope.repo));
   const app = page === "git" && id.startsWith("app");
   const action = PAGE_ROW_ACTION[page]?.[id] || ROW_ACTION[id] || (app ? "git-provider.app" : `settings.${page}.${id}`);
@@ -116,10 +101,8 @@ export async function auditRepos(before: string[], after: string[]) {
   for (const r of before.filter((x) => !after.includes(x))) await audit(null, "repository.remove", r, {}, orgOfRepo(r));
 }
 
-// <audit-csv>
 const csvCell = (v: unknown) => {
   const s = String(v ?? "");
-  // a leading = + - @ would run as a formula in a spreadsheet
   return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
 };
 const detailText = (d: Record<string, unknown>) => {
@@ -131,7 +114,6 @@ export function auditCsv(items: AuditEntry[]): string {
   const head = ["time", "actor_id", "actor", "action", "target", "org", "detail"];
   return [head, ...items.map((e) => [e.at, e.actor, e.actorName, e.action, e.target, e.org, detailText(e.detail)])].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
-// </audit-csv>
 const ACTOR_RE = /^[\w.:@~-]{1,120}$/;
 export const auditFilter = (q: { action?: unknown; actor?: unknown; org?: string }) => ({
   action: AUDIT_ACTIONS.find((a) => a === q.action) || "",
@@ -148,8 +130,6 @@ export async function exportAudit(q: Omit<AuditQuery, "page" | "perPage">): Prom
   return auditCsv(items);
 }
 
-// Settings → Workspace → Audit log (owner): filters, then the entries, newest first. Apply posts the filter section; the
-// page loads with it (the settings route hands the posted body to load()), so nothing about the view is stored.
 const PER_PAGE = 50;
 const TONE: Record<string, Tone> = { "signin.refused": "bad", "signin.success": "ok", "review.post": "info", "command.run": "info", "check.override": "warn", "check.override.refused": "bad", "rule.auto-off": "warn", "rule.auto-on": "info", "fix.stacked": "info" };
 const when = (iso: string) => iso.replace("T", " ").replace(/\.\d+Z$/, "Z");

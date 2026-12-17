@@ -1,5 +1,4 @@
-// Sign-in through GitHub is enabled on the users collection; the provider itself (client id + secret) is configured
-// at runtime from Admin → OAuth, never in a migration.
+// Enables OAuth sign-in on users.
 migrate(
   (app) => {
     const c = app.findCollectionByNameOrId("users");

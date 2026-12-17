@@ -1,4 +1,4 @@
-// Streamable HTTP MCP endpoint (/mcp): stateless JSON-RPC 2.0 over POST with Origin checks, Bearer/cookie auth and org scope.
+// The MCP endpoint.
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -15,15 +15,12 @@ import type { Env } from "./middleware.ts";
 
 export const mcpRoutes = new Hono<Env>();
 
-// Accept Authorization: Bearer <token> for headless MCP clients (Claude Code, Codex, CI) alongside the pr_auth cookie.
 function bearerOrSession(c: Context): string | undefined {
   const auth = c.req.header("authorization") || "";
   const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
   return m ? m[1] : session(c);
 }
 
-// Per MCP Streamable HTTP spec, reject cross-origin browser requests (DNS rebinding / CSRF defence).
-// Non-browser MCP clients omit Origin; browser requests must match Host, X-Forwarded-Host, or APP_URL.
 const checkOrigin = createMiddleware(async (c, next) => {
   const origin = c.req.header("origin");
   if (origin) {
@@ -46,7 +43,6 @@ const checkOrigin = createMiddleware(async (c, next) => {
 
 const mcpGate = createMiddleware<Env>(async (c, next) => {
   const token = bearerOrSession(c);
-  // An MCP access token (cot_…, Settings / MCP connections) acts as its account with that account's current role.
   if (isMcpToken(token)) {
     const user = await mcpTokenUser(token);
     if (!user || !user.role) return c.json({ error: "Invalid or revoked MCP token", login: false }, 401);
@@ -76,7 +72,6 @@ mcpRoutes.post("/", mcpGate, async (c) => {
     return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400, { "mcp-protocol-version": protocolVersion });
   }
 
-  // Lazy-import reviewDiff to avoid circular init between app.ts and server.ts.
   const reviewDiff = async (input: { diff: string; title?: string; body?: string; guide?: string | null }) => {
     const { reviewDiff: run } = await import("../server.ts");
     const files = parseDiff(input.diff).map((f) => {
@@ -120,5 +115,4 @@ mcpRoutes.post("/", mcpGate, async (c) => {
   return c.json(reply, 200, { "mcp-protocol-version": negotiated });
 });
 
-// Stateless Streamable HTTP: GET SSE streams and session DELETE are not used (405 per MCP spec).
 mcpRoutes.all("/", (c) => c.json({ error: "POST only" }, 405, { allow: "POST" }));

@@ -1,4 +1,4 @@
-// Storage: PocketBase when PB_URL is set (started here when its binary is present), else JSON files.
+// Storage in PocketBase or JSON files.
 import { execFileSync, spawn } from "node:child_process";
 import type { TrackerSettings } from "./trackers.ts";
 import type { ChildProcess } from "node:child_process";
@@ -15,24 +15,16 @@ import type { LearnedState } from "./learned.ts";
 import type { SandboxSettings } from "./sandbox.ts";
 import type { McpToken } from "./mcp-tokens.ts";
 
-// Settings: one JSON value per key. The types are what this app writes; a missing key reads as null. Keys not listed
-// here (dynamic ones such as a forge id) read as unknown and the caller narrows.
 export interface Invite { id: string; provider: string; pb: string; login: string; role: Role; repos?: string[]; at?: string }
 export interface GithubAppSetting { id?: number | string; slug?: string; owner?: string; pem?: string; clientId?: string; clientSecret?: string; webhookSecret?: string; forwardSecret?: string; actionSecret?: string }
 export interface ModelSetting { provider?: string; model?: string; apiKey?: string; baseUrl?: string; contextChars?: number }
 export interface TriageSetting { auto: boolean; stopAt: number }
-// A stored triage: the scores, or the error of a failed run (review.ts TriageEntry).
 export interface TriageResult { url: string; repo: string; headSha: string; at: string; risk?: number; blast?: number; error?: string }
 export interface ReviewFailure { sha: string; at: number; tries: number; error: string }
 export interface WebhookDelivery { at: number; event: string; delivery: string }
 export interface GuideSetting { use?: boolean; learnings?: string[] }
-// sandbox: core/sandbox.ts, kept apart from review so nothing that overrides review settings reaches it
-// queue: Review next (core/review-next.ts): the repository's own SLA (hours; 0 = off, absent = the organization's) and
-// the reviewers suggested on its pull requests that have none
 export interface QueueSetting { slaHours?: number; reviewers?: string[] }
 export interface RepoSetting { review?: Partial<ReviewSettings>; learnings?: string[]; accepted?: string[]; sandbox?: Partial<SandboxSettings>; queue?: QueueSetting }
-// Generic OpenID Connect sign-in (PocketBase provider oidc2): the issuer it was discovered from, the email domains whose
-// verified addresses are trusted, auto-admission and whether the other sign-in buttons are hidden.
 export interface SsoSetting { issuer?: string; domains?: string[]; autoAdmit?: boolean; require?: boolean }
 export interface SettingsMap {
   access: Record<string, string[]>;
@@ -45,8 +37,6 @@ export interface SettingsMap {
   s1: ModelSetting;
   triage: TriageSetting;
   triageResults: Record<string, TriageResult>;
-  // Review next: hours from opening to the first review before an open pull request is overdue, per organization ("" = no
-  // organization); 0 or missing = off. A repository may override it (repoSettings[repo].queue.slaHours).
   reviewSla: Record<string, number>;
   autoReviewed: Record<string, string>;
   autoReviewFailed: Record<string, ReviewFailure>;
@@ -61,7 +51,6 @@ export interface SettingsMap {
   runtimeDevices: Record<string, { device: string; model: string }>;
   issueTrackers: TrackerSettings;
   sso: SsoSetting;
-  // MCP access tokens (core/mcp-tokens.ts): hashes only
   mcpTokens: McpToken[];
   [webhook: `${string}Webhook`]: { secret?: string };
   [origin: `${string}Origin`]: string;
@@ -69,7 +58,6 @@ export interface SettingsMap {
 }
 export type SettingKey = keyof SettingsMap;
 export type SettingValue<K extends string> = K extends SettingKey ? SettingsMap[K] : unknown;
-// PocketBase records and auth payloads this app reads.
 export interface UserRecord { id: string; name?: string; username?: string; email?: string; role?: Role | ""; avatar?: string; verified?: boolean; created?: string }
 export interface OAuthProviderConfig { name: string; clientId?: string; clientSecret?: string; displayName?: string; authURL?: string; tokenURL?: string; userInfoURL?: string; pkce?: boolean; extra?: Record<string, unknown> }
 export interface OAuthConfig { enabled?: boolean; providers: OAuthProviderConfig[] }
@@ -77,7 +65,6 @@ export interface AuthMethodProvider { name: string; displayName?: string; state?
 export interface AuthMethods { oauth2?: { enabled?: boolean; providers: AuthMethodProvider[] } }
 export interface AuthResult { token: string; record: UserRecord; meta?: { email?: string; username?: string; rawUser?: Record<string, unknown> } }
 export interface OAuth2Body { provider: string; code: string; codeVerifier?: string; redirectURL: string }
-// The two stores share these; the PocketBase-only methods (accounts, sign-in) are reached only behind a PB_URL check.
 export interface BaseStore {
   init(): Promise<unknown>;
   get(url: string): Promise<ReviewRecord | null>;
@@ -86,7 +73,6 @@ export interface BaseStore {
   setSetting<K extends string>(key: K, value: SettingValue<K>): Promise<void>;
   all(): Promise<ReviewRecord[]>;
   reviews(): Promise<ReviewRecord[]>;
-  // Analytics events (core/analytics.ts), appended; `since` is an ISO time, events at or after it come back newest first.
   addEvent(e: AnalyticsEvent): Promise<void>;
   events(since: string): Promise<AnalyticsEvent[]>;
 }
@@ -104,18 +90,14 @@ export interface PbStore extends BaseStore {
   setOAuth(oauth2: OAuthConfig): Promise<unknown>;
 }
 export type Store = PbStore;
-// Audit log entries (core/audit.ts writes them): append-only, newest first when listed, trimmed by count and age.
 export interface AuditEntry { at: string; actor: string; actorName: string; action: string; target: string; org: string; detail: Record<string, unknown> }
-// `org` lists that organization's entries plus instance-wide ones (org "").
 export interface AuditQuery { action?: string; actor?: string; org?: string; page: number; perPage: number }
 export interface AuditStore {
   add(e: AuditEntry): Promise<void>;
   list(q: AuditQuery): Promise<{ items: AuditEntry[]; total: number }>;
-  // Keeps the newest `max` entries at or after `before` (ISO time); returns how many were dropped.
   trim(max: number, before: string): Promise<number>;
 }
 
-// Store: PocketBase when PB_URL is set (the Docker image sets it, or auto-detected locally), plain JSON files in scores/ otherwise.
 function findPocketBase() {
   const isWin = process.platform === "win32";
   const binaryName = isWin ? "pocketbase.exe" : "pocketbase";
@@ -141,13 +123,10 @@ const CONFIG = join(CODEOTTER_HOME, "config.json");
 const ANALYTICS = join(CODEOTTER_HOME, "analytics.jsonl");
 // <file-store>
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
-// Stored events are this app's own JSON; the shape check only skips foreign or damaged rows.
 const isEvent = (x: unknown): x is AnalyticsEvent => isObj(x) && typeof x.kind === "string" && typeof x.repo === "string" && typeof x.at === "string";
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const isoSince = (since: string) => { if (!ISO_RE.test(since)) throw new Error("Invalid time"); return since; };
 const readConfig = (): Record<string, unknown> => (existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, "utf8")) : {});
-// Windows refuses a rename onto a file another process (antivirus, the search indexer) briefly holds open: retry a
-// few times before giving up, as graceful-fs does. Synchronous on purpose: callers rely on the write being done.
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const replaceFile = (tmp: string, file: string) => {
   for (let attempt = 0; ; attempt++) {
@@ -158,9 +137,7 @@ const replaceFile = (tmp: string, file: string) => {
     }
   }
 };
-// Write to a sibling file and rename: a crash mid-write never leaves half a JSON document behind.
 const writeJsonAtomic = (file: string, value: unknown) => { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(value, null, 2)); replaceFile(tmp, file); };
-// Settings are whole objects read, modified and written back; poll loops and web saves run them one at a time.
 let settingsChain: Promise<unknown> = Promise.resolve();
 const withSettingsLock = <T>(fn: () => Promise<T>): Promise<T> => { const run = settingsChain.then(fn, fn); settingsChain = run.catch(() => {}); return run; };
 const readJsonFileOrNull = (file: string): unknown => { try { return JSON.parse(readFileSync(file, "utf8")); } catch (e) { console.warn(`[store] skipping unreadable ${file}: ${(e as Error).message}`); return null; } };
@@ -174,7 +151,6 @@ const fileStore: BaseStore = {
     return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : null;
   },
   put: async (r) => writeJsonAtomic(join(SCORES, `${keyOf(r.pr.url)}.json`), r),
-  // The stored value is this app's own JSON: typed by SettingsMap, not validated.
   getSetting: async <K extends string>(key: K) => (readConfig()[key] ?? null) as SettingValue<K> | null,
   setSetting: (key, value) => withSettingsLock(async () => writeJsonAtomic(CONFIG, { ...readConfig(), [key]: value })),
   all: async () =>
@@ -186,7 +162,6 @@ const fileStore: BaseStore = {
   reviews() {
     return this.all();
   },
-  // One JSON line per event: appends never rewrite earlier events.
   addEvent: async (e) => { mkdirSync(CODEOTTER_HOME, { recursive: true }); appendFileSync(ANALYTICS, `${JSON.stringify(e)}\n`); },
   events: async (since) => {
     isoSince(since);
@@ -198,7 +173,6 @@ const fileStore: BaseStore = {
   },
 };
 // </file-store>
-// A PocketBase list response's items (an empty list for anything else).
 const pbItems = (x: unknown): Record<string, unknown>[] => (isObj(x) && Array.isArray(x.items) ? x.items.filter(isObj) : []);
 const optStr = (x: unknown) => x === undefined || typeof x === "string";
 const isReviewRecord = (x: unknown): x is ReviewRecord => isObj(x) && isObj(x.pr) && typeof x.at === "string";
@@ -216,13 +190,11 @@ function ensurePocketBase(): Promise<void> {
 async function startPocketBase() {
   if (!PB_URL) return;
   const pbBin = findPocketBase();
-  // Check if PocketBase is already running
   const reachable = await fetch(`${PB_URL}/api/health`, { signal: AbortSignal.timeout(1000) })
     .then((r) => r.ok)
     .catch(() => false);
   if (reachable) return;
   if (!pbBin) return;
-  // An unreachable remote database must never start a local replacement.
   const url = new URL(PB_URL);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return;
 
@@ -239,7 +211,7 @@ async function startPocketBase() {
 
   const hostPort = `${url.hostname}:${url.port || "8090"}`;
   pbProc = spawn(pbBin, ["serve", `--http=${hostPort}`, "--dir", dir, "--migrationsDir", migrationsDir], { stdio: "ignore", detached: !IS_SERVER, windowsHide: true });
-  let startError = undefined as Error | undefined; // set by the "error" listener below
+  let startError = undefined as Error | undefined;
   pbProc.once("error", error => { startError = error; });
   if (!IS_SERVER) pbProc.unref();
 
@@ -282,7 +254,6 @@ async function pb(path: string, init: RequestInit = {}, retry = true): Promise<u
   try {
     res = await fetch(`${PB_URL}/api/${path}`, { ...init, headers: { "content-type": "application/json", authorization: pbToken }, signal: AbortSignal.timeout(10000) });
   } catch (error) {
-    // Only retry reads: a failed write may already have reached the database.
     const cause = error instanceof Error && isObj(error.cause) ? error.cause : undefined;
     const refused = cause?.code === "ECONNREFUSED" || (Array.isArray(cause?.errors) && cause.errors.some(e => isObj(e) && e.code === "ECONNREFUSED"));
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(PB_URL).hostname);
@@ -293,12 +264,10 @@ async function pb(path: string, init: RequestInit = {}, retry = true): Promise<u
     }
     throw new Error(`Cannot reach PocketBase at ${PB_URL}: ${cause?.code || (error instanceof Error ? error.message : String(error))}`, { cause: error });
   }
-  // An expired superuser token reads as anonymous: superuser-only record endpoints answer 403, not 401. Re-auth on both.
   if ((res.status === 401 || res.status === 403) && retry) return pbAuth().then(() => pb(path, init, false));
   if (!res.ok) throw new Error(`Storage ${res.status}: ${pbError(await res.text())}`);
   return res.status === 204 ? null : res.json();
 }
-// PocketBase validation errors nest as {data:{field:{sub:{code,message}}}}; surface "field.sub: message".
 function pbError(text: string): string {
   try {
     const j: unknown = JSON.parse(text);
@@ -310,7 +279,6 @@ function pbError(text: string): string {
     return text.slice(0, 300);
   }
 }
-// The filter is a string: a quote or backslash in the key would change its meaning, and no PR URL or setting key has one.
 // <pb-filter>
 const pbFilterEq = (field: string, value: string) => { if (/["\\]/.test(value)) throw new Error(`Invalid ${field}`); return encodeURIComponent(`${field}="${value}"`); };
 const pbFind = async (url: string) => pbItems(await pb(`collections/reviews/records?perPage=1&filter=${pbFilterEq("url", String(url))}`))[0];
@@ -327,7 +295,6 @@ const pbStore: PbStore = {
         await new Promise((r) => setTimeout(r, 1000));
       }
     }
-    // one-off import of reviews left in scores/ from before PocketBase
     for (const r of await fileStore.all()) if (!(await pbFind(r.pr.url))) await this.put(r);
   },
   get: async (url) => { const d = (await pbFind(url))?.data; return isReviewRecord(d) ? d : null; },
@@ -336,7 +303,6 @@ const pbStore: PbStore = {
     const hit = await pbFind(r.pr.url);
     await pb(hit ? `collections/reviews/records/${hit.id}` : "collections/reviews/records", { method: hit ? "PATCH" : "POST", body });
   },
-  // Page through: a flat perPage=500 silently dropped the oldest reviews once an installation outgrew it.
   async all() {
     const out: ReviewRecord[] = [];
     for (let page = 1; page <= 40; page++) {
@@ -350,7 +316,6 @@ const pbStore: PbStore = {
     return this.all();
   },
   addEvent: async (e) => { await pb("collections/analytics/records", { method: "POST", body: JSON.stringify({ kind: e.kind, repo: e.repo, url: e.url, at: e.at, data: e }) }); },
-  // PocketBase keeps dates as "YYYY-MM-DD HH:MM:SS.sssZ"; the filter compares in that form.
   async events(since) {
     const filter = encodeURIComponent(`at>="${isoSince(since).replace("T", " ")}"`);
     const out: AnalyticsEvent[] = [];
@@ -367,7 +332,6 @@ const pbStore: PbStore = {
     return c.oauth2;
   },
   hasForgeIdentities: async (provider) => pbItems(await pb(`collections/_externalAuths/records?perPage=1&filter=${pbFilterEq("provider", String(provider))}`)).length > 0,
-  // Sign-in: PocketBase's manual OAuth2 flow. No superuser token involved; these are public user endpoints.
   async authMethods() {
     const res = await fetch(`${PB_URL}/api/collections/users/auth-methods`, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) throw new Error(`Storage ${res.status}: ${pbError(await res.text())}`);
@@ -390,18 +354,15 @@ const pbStore: PbStore = {
   userFile: (id, file) => fetch(`${PB_URL}/api/files/users/${id}/${file}`, { signal: AbortSignal.timeout(10000) }),
   users: async () => pbItems(await pb("collections/users/records?perPage=200&sort=created")).flatMap((x) => (isUserRecord(x) ? [x] : [])),
   setRole: (id, role) => pb(`collections/users/records/${id}`, { method: "PATCH", body: JSON.stringify({ role }) }),
-  // PocketBase provider names (github, oidc, gitea, gitlab) linked to an account, from its OAuth identities.
   identities: async (id) => pbItems(await pb(`collections/_externalAuths/records?perPage=50&filter=${pbFilterEq("recordRef", String(id))}`)).map((i) => String(i.provider)),
   deleteUser: (id) => pb(`collections/users/records/${encodeURIComponent(id)}`, { method: "DELETE" }),
   setOAuth: async (oauth2) => pb("collections/users", { method: "PATCH", body: JSON.stringify({ oauth2 }) }),
-  // As in the file store: the value is this app's own JSON, typed by SettingsMap.
   getSetting: async <K extends string>(key: K) => (pbItems(await pb(`collections/settings/records?perPage=1&filter=${pbFilterEq("key", String(key))}`))[0]?.value ?? null) as SettingValue<K> | null,
   setSetting: (key, value) => withSettingsLock(async () => {
     const hit = pbItems(await pb(`collections/settings/records?perPage=1&filter=${pbFilterEq("key", String(key))}`))[0];
     await pb(hit ? `collections/settings/records/${hit.id}` : "collections/settings/records", { method: hit ? "PATCH" : "POST", body: JSON.stringify({ key, value }) });
   }),
 };
-// <audit-store>
 const isAuditEntry = (x: unknown): x is AuditEntry => isObj(x) && ["at", "actor", "actorName", "action", "target", "org"].every((k) => typeof x[k] === "string") && isObj(x.detail);
 const AUDIT = join(CODEOTTER_HOME, "audit.jsonl");
 let auditChain: Promise<unknown> = Promise.resolve();
@@ -424,7 +385,6 @@ const fileAudit: AuditStore = {
     return all.length - keep.length;
   }),
 };
-// A filter value never holds a quote or backslash (pbFilterEq refuses them); the joined filter is encoded once.
 const pbAuditFilter = (q: AuditQuery) => {
   const parts = [q.action && ["action", q.action], q.actor && ["actor", q.actor]].filter((x): x is string[] => Array.isArray(x)).map(([k, v]) => decodeURIComponent(pbFilterEq(k, v)));
   if (q.org) parts.push(`(${decodeURIComponent(pbFilterEq("org", q.org))} || org="")`);
@@ -440,7 +400,6 @@ const pbAudit: AuditStore = {
   async trim(max, before) {
     let dropped = 0;
     const drop = async (ids: unknown[]) => { for (const id of ids) { await pb(`collections/audit/records/${encodeURIComponent(String(id))}`, { method: "DELETE" }); dropped++; } };
-    // bounded: a trim never runs away; the next one continues
     for (let i = 0; i < 50; i++) {
       const old = pbItems(await pb(`collections/audit/records?perPage=200&fields=id&filter=${encodeURIComponent(`at<"${before.replace(/["\\]/g, "")}"`)}`));
       if (!old.length) break;
@@ -456,6 +415,4 @@ const pbAudit: AuditStore = {
   },
 };
 export const auditStore: AuditStore = PB_URL ? pbAudit : fileAudit;
-// </audit-store>
-// Typed as the full store: the file store lacks the PocketBase-only methods, which callers reach only when PB_URL is set.
 export const store: Store = PB_URL ? pbStore : (fileStore as Store);

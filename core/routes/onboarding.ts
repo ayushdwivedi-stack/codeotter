@@ -1,5 +1,4 @@
-// The onboarding wizard: status, repository choices, provider test and save, models, repositories, completion.
-// Mounted at /api/onboarding; admin and owner only.
+// Onboarding wizard routes.
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { makeForge } from "../forges.ts";
@@ -34,7 +33,6 @@ async function status(c: Context<Env>) {
     repos: rs,
     s1: { provider: s1.provider, model: s1.model, baseUrl: s1.baseUrl, hasKey: !!s1.apiKey },
     llm: { provider: llm.provider, model: llm.model, baseUrl: llm.baseUrl, hasKey: !!llm.apiKey },
-    // hosted language model providers for the Cloud APIs step; local models are the Local step
     llmProviders: Object.entries(PROVIDERS).filter(([, p]) => !p.local).map(([id, p]) => ({ id, label: p.label })),
     localModels: {
       s1: LOCAL_S1.map((m) => ({ id: m.id, label: m.label, sizeMB: m.sizeMB, status: localStatus(m).state, info: contextNote(m) })),
@@ -50,7 +48,6 @@ onboarding.get("/repos", async (c) => {
   return c.json({ repos: choices.map((r) => ({ id: r, label: repoLabel(r), org: r.split("/")[0] })) });
 });
 
-// Checks the entered values without saving them; a failure is { ok: false, error }, not an HTTP error.
 onboarding.post("/test-provider", async (c) => {
   const body = await jsonBody(c);
   const provider = String(body.provider || "github");
@@ -71,7 +68,6 @@ onboarding.post("/test-provider", async (c) => {
   const forge = own(FORGES, provider);
   if (forge) {
     try {
-      // the entered values on a copy of the provider: nothing is saved until save-provider
       const f = forge;
       const draft = { ...f, url: f.fixed ? f.url : forgeOrigin(body.url || f.url), token: String(body.token || f.token || ""),
         ...(f.kind === "bitbucket" ? { user: String(body.user ?? f.user ?? "").trim() } : {}),

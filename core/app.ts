@@ -1,4 +1,4 @@
-// The HTTP app: middleware, each module's routes, errors. server.ts serves it; tests call app.request() directly.
+// The Hono app: middleware, routes and error handling.
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
@@ -29,7 +29,6 @@ app.route("/", site);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 
-// A thrown error is the reply: { error } with 403 for access errors (err.status 403), 500 otherwise.
 app.onError((e, c) => {
   if (e instanceof HTTPException) return e.getResponse();
   const cause = e.cause;

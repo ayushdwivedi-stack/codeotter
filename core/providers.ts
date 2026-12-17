@@ -1,10 +1,9 @@
-// Language and System One providers, model icons, and the local model catalog (models.json).
+// Language and System One providers and the local model catalog.
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CODEOTTER_HOME } from "./config.ts";
 import type { BinaryRuntime, LocalModel, ModelCatalog, Runtime } from "./local-models.ts";
 
-// A hosted (or local, `local`) language model provider. `api` picks the wire format: "anthropic" or "openai".
 export interface ProviderDef {
   label: string;
   api: string;
@@ -15,7 +14,6 @@ export interface ProviderDef {
   noKey?: boolean;
   local?: LocalModel;
 }
-// A System One provider: same typed /v1/systemone contract everywhere.
 export interface S1ProviderDef {
   label: string;
   baseUrl: string;
@@ -26,11 +24,9 @@ export interface S1ProviderDef {
   local?: boolean;
 }
 export interface ModelChoice { value: string; label: string; icon: string }
-// Connection settings used to list a provider's models.
 export interface ModelListConfig { provider?: string; baseUrl?: string; apiKey?: string }
 export interface LlmDefaults { provider: string; baseUrl: string; model: string; apiKey: string }
 
-// Hugging Face organization/author avatars for model & provider selection lists.
 export const HF_LOGO = "https://huggingface.co/front/assets/huggingface_logo-noborder.svg";
 export const HF_AVATARS: Record<string, string> = {
   anthropic: "https://cdn-avatars.huggingface.co/v1/production/uploads/1670531762351-6200d0a443eb0913fa2df7cc.png",
@@ -54,9 +50,6 @@ export const HF_AVATARS: Record<string, string> = {
   huggingface: "https://cdn-avatars.huggingface.co/v1/production/uploads/1583856921041-5dd96eb166059660ed1ee413.png",
 };
 const CLOUDFLARE_ICON = "https://www.cloudflare.com/favicon.ico";
-// Gemini is served by Google, so it gets Google's own mark. The Hugging Face org
-// avatar it used before is a face on the Hugging Face avatar CDN, which read as
-// "this model runs on Hugging Face" (issue #157).
 export const GEMINI_ICON = "https://www.google.com/favicon.ico";
 export function modelIcon(id = "", provider = ""): string {
   const s = String(id).toLowerCase();
@@ -93,7 +86,6 @@ export function providerIcon(key: string): string {
   return HF_AVATARS[k] || HF_LOGO;
 }
 
-// Providers. Everything except Anthropic speaks the OpenAI chat/completions shape.
 export const PROVIDERS: Record<string, ProviderDef> = {
   anthropic: { label: "Anthropic", api: "anthropic", baseUrl: "https://api.anthropic.com", models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"], keyEnv: "ANTHROPIC_API_KEY", keyUrl: "https://console.anthropic.com/settings/keys" },
   openai: { label: "OpenAI (ChatGPT)", api: "openai", baseUrl: "https://api.openai.com/v1", models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"], keyEnv: "OPENAI_API_KEY", keyUrl: "https://platform.openai.com/api-keys" },
@@ -105,10 +97,6 @@ export const PROVIDERS: Record<string, ProviderDef> = {
   ollama: { label: "Ollama (local)", api: "openai", baseUrl: "http://localhost:11434/v1", models: ["qwen2.5-coder:latest", "deepseek-coder-v2:latest", "llama3.1:latest"], noKey: true },
   custom: { label: "Custom OpenAI-compatible", api: "openai", baseUrl: "", models: [] },
 };
-// Defaults come from env (LLM_* keeps working); the Settings page overrides them and persists to the store.
-// Live model lists from each provider (10-minute cache). Anthropic and TypeSafe have their own list endpoints;
-// everything OpenAI-compatible answers GET /models. Falls back to the static suggestions when a list is unavailable.
-// Ids OpenAI-compatible lists mix in that cannot chat (OpenAI, Groq, Gemini): embeddings, speech, images, moderation.
 const NON_CHAT = /embed|tts|whisper|transcribe|dall-e|gpt-image|imagen|moderation|guard|aqa|-audio|realtime/i;
 export const modelCache = new Map<string, { list: ModelChoice[]; at: number }>();
 export async function listModels(kind: string, c: ModelListConfig): Promise<ModelChoice[]> {
@@ -133,7 +121,6 @@ export async function listModels(kind: string, c: ModelListConfig): Promise<Mode
       }
     } else if (kind === "s1-typesafe") {
       const r = await fetch(`${base}/v1/models`, opt({ authorization: `Bearer ${c.apiKey}`, accept: "application/json" }));
-      // the list holds ids, { id } objects or { name } objects (the current shape); an entry with neither is skipped
       if (r.ok) {
         const models = ((await r.json()) as { models?: unknown }).models;
         list = (Array.isArray(models) ? models : [])
@@ -142,7 +129,6 @@ export async function listModels(kind: string, c: ModelListConfig): Promise<Mode
           .map((id) => ({ value: id, label: id, icon: modelIcon(id, c.provider) }));
       }
     } else if (kind === "s1-openrouter") {
-      // decision models are listed only when every output modality is asked for
       const prefix = S1_PROVIDERS[String(c.provider)]?.listPrefix || "";
       const r = await fetch(`${base}/v1/models?output_modalities=all`, opt({}));
       if (r.ok) list = (((await r.json()) as { data?: { id: string; architecture?: { output_modalities?: string[] } }[] }).data || []).filter((m) => m.architecture?.output_modalities?.includes("decisions") && m.id.startsWith(prefix)).map((m) => ({ value: m.id, label: m.id, icon: modelIcon(m.id, c.provider) }));
@@ -154,34 +140,24 @@ export async function listModels(kind: string, c: ModelListConfig): Promise<Mode
 export const ENV_DEFAULTS: LlmDefaults = process.env.LLM_BASE_URL
   ? { provider: "custom", baseUrl: process.env.LLM_BASE_URL, model: process.env.LLM_MODEL || "", apiKey: process.env.LLM_API_KEY || "" }
   : { provider: "minimax", baseUrl: PROVIDERS.minimax.baseUrl, model: process.env.LLM_MODEL || "MiniMax-M3", apiKey: process.env.LLM_API_KEY || "" };
-// System One models answer typed questions (scores, yes/no gates) in one fast pass; they cannot write prose.
-// When one is configured it owns the scores and the merge gates; the language model keeps the narrative
-// (summary, walkthrough, findings). Both run in parallel when both are configured.
-// Local models (models.json): open-weight System One models served by the `laya` runtime (ggmlc) as a sidecar,
-// downloaded with one click into DATA_DIR. Same /v1/systemone contract as Jev, so scoring code does not change.
 const CATALOG = JSON.parse(readFileSync(join(import.meta.dirname, "models.json"), "utf8")) as ModelCatalog;
 export const DATA_DIR = process.env.PR_SCORER_DATA || join(CODEOTTER_HOME, ".local");
-export const LOCAL: Record<string, LocalModel> = Object.fromEntries(CATALOG.models.map((m) => [m.id, m])); // both kinds: "s1" (typed) and "llm" (chat)
+export const LOCAL: Record<string, LocalModel> = Object.fromEntries(CATALOG.models.map((m) => [m.id, m]));
 export const LOCAL_S1 = CATALOG.models.filter((m) => m.kind === "s1");
-// Shown beside small-context System One models wherever they are picked: they read only part of a large pull request.
 export const contextNote = (m: LocalModel): string => (m.kind === "s1" && m.contextTokens < 8192 ? `Reads ${m.contextTokens} tokens (about ${m.contextChars.toLocaleString("en")} characters) per question. On larger pull requests it sees only part of the change, so scores and gates are less accurate.` : "");
 export const LOCAL_LLM = CATALOG.models.filter((m) => m.kind === "llm");
 export const S1_PROVIDERS: Record<string, S1ProviderDef> = {
   jev: { label: "TypeSafe Jev", baseUrl: "https://api.typesafe.ai", models: ["jev-latest", "jev-1.13.0"], keyEnv: "TYPESAFE_API_KEY", keyUrl: "https://console.typesafe.ai/settings/keys" },
-  // OpenRouter serves the same typed endpoint (POST /api/v1/systemone) with an OpenRouter key
   jev_openrouter: { label: "TypeSafe Jev via OpenRouter", baseUrl: "https://openrouter.ai/api", models: ["typesafe/jev-1.13"], listPrefix: "typesafe/jev-", keyEnv: "OPENROUTER_API_KEY", keyUrl: "https://openrouter.ai/keys" },
-  // Cloudflare's Clef speaks the same typed contract; OpenRouter serves it on the same endpoint
   clef: { label: "Cloudflare Clef via OpenRouter", baseUrl: "https://openrouter.ai/api", models: ["cloudflare/clef", "cloudflare/clef-flash"], listPrefix: "cloudflare/clef", keyEnv: "OPENROUTER_API_KEY", keyUrl: "https://openrouter.ai/keys" },
   ...Object.fromEntries(LOCAL_S1.map((m) => [m.id, { get label() { return modelReady(m) ? `${m.label} (local)` : `${m.label} (local), not downloaded`; }, local: true, baseUrl: "", models: [m.modelId], keyEnv: "" }])),
   custom: { label: "Custom System One endpoint", baseUrl: "", models: [], keyEnv: "", keyUrl: "" },
 };
 export const RUNTIMES: Record<string, Runtime> = CATALOG.runtimes;
-// assets and bin exist only on binary runtimes (a python runtime reads them as undefined, as it always has)
 export const runtimeAssets = (name: string): string[] => (RUNTIMES[name] as BinaryRuntime).assets?.[`${process.platform}-${process.arch}`] || [];
 export const runtimeDir = (name: string) => join(DATA_DIR, "runtime", name);
 export const runtimeBin = (name: string) => join(runtimeDir(name), process.platform === "win32" ? `${(RUNTIMES[name] as BinaryRuntime).bin}.exe` : (RUNTIMES[name] as BinaryRuntime).bin);
-export const modelPath = (m: LocalModel) => join(DATA_DIR, "models", (m.dir || m.file) as string); // a single GGUF, or a directory of checkpoint files
+export const modelPath = (m: LocalModel) => join(DATA_DIR, "models", (m.dir || m.file) as string);
 export const modelReady = (m: LocalModel): boolean => (m.files ? m.files.every((f) => existsSync(join(modelPath(m), f))) : existsSync(modelPath(m)));
-// Local language models (models.json, kind "llm") served by llama-server as a sidecar; same OpenAI chat shape.
 for (const m of LOCAL_LLM) PROVIDERS[`local_${m.id}`] = { get label() { return modelReady(m) ? `${m.label} (local)` : `${m.label} (local), not downloaded`; }, api: m.api || "openai", local: m, baseUrl: "", models: [m.modelId], noKey: true };
 export const fileSize = (p: string): number => (existsSync(p) ? statSync(p).size : 0);

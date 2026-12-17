@@ -1,6 +1,4 @@
-// Settings pages (SETTINGS_PAGES): GET loads a page, POST saves it, POST /:page/:action runs a row action or the test.
-// Mounted at /api/settings. A page is admin unless it says owner, or review (a personal page every role reaches:
-// MCP connections).
+// Settings page routes.
 import { Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { OWNER_RE } from "../config.ts";
@@ -10,9 +8,7 @@ import { auditAction, auditSettings } from "../audit.ts";
 import { cookie, gate, jsonBody, own } from "./middleware.ts";
 import type { Env, Viewer } from "./middleware.ts";
 
-// ?org= and ?repo= of a settings request.
 export type SettingsScope = { org: string; repo: string };
-// What this router needs of a SETTINGS_PAGES entry.
 type SettingsAction = (body: Record<string, unknown>, ctx: { setCookie: (name: string, value: string, maxAge: number) => void }, scope: SettingsScope, user: Viewer["user"]) => Promise<unknown>;
 type SettingsPage = {
   access?: string;
@@ -34,7 +30,6 @@ const page = createMiddleware<SettingsEnv>(async (c, next) => {
   await next();
 });
 const access = gate<SettingsEnv>((c) => { const a = c.get("page").access; return a === "owner" ? "owner" : a === "review" ? "review" : "admin"; });
-// ?org= and ?repo= (a repository's own settings page): validated, and the repository must be onboarded.
 const scope = createMiddleware<SettingsEnv>(async (c, next) => {
   const s = { org: c.req.query("org") || "", repo: c.req.query("repo") || "" };
   if (s.org && !OWNER_RE.test(s.org)) throw new Error("Bad organization");

@@ -1,5 +1,4 @@
-// Model Context Protocol (MCP) subsystem: JSON-RPC 2.0 dispatch, tool definitions, prompts and execution.
-// HTTP-free domain module: core/routes/mcp.ts serves it over Streamable HTTP (/mcp) and tui/codeotter.ts over stdio.
+// Model Context Protocol dispatch, tools and prompts.
 import { REPO_RE, VERSION } from "./config.ts";
 import { S1_GATES, S1_SCORES, customGates } from "./engines.ts";
 import { store } from "./store.ts";
@@ -32,7 +31,6 @@ export interface McpPromptDef {
   arguments?: { name: string; description: string; required?: boolean }[];
 }
 
-// Local workspace hooks injected by tui/codeotter.ts so core/ stays decoupled from TUI git helpers.
 export interface LocalMcpOps {
   reviewDiff: (input: { diff: string; title?: string; body?: string; guide?: string | null }) => Promise<unknown>;
   reviewLocal: (input: { staged?: boolean; base?: string; files?: string[]; title?: string; body?: string }) => Promise<unknown>;
@@ -94,7 +92,6 @@ const toolError = (message: string) => ({
   isError: true,
 });
 
-// Tool definitions exposed in each mode. codeotter_review_diff and codeotter_get_gates stay first for compatibility.
 const COMMON_TOOLS: McpToolDef[] = [
   {
     name: "codeotter_review_diff",
@@ -433,7 +430,6 @@ async function callTool(name: string, rawArgs: unknown, ctx: McpContext): Promis
     throw invalidParams(`Unknown tool: ${name}`);
   }
 
-  // Server mode tools: every repository/PR call enforces org scope + assertRepo/visibleRepos + forViewer.
   if (name === "codeotter_list_repos") {
     const requestedOrg = optString(rawArgs.org, "arguments.org", 200)?.trim() || "";
     try {
@@ -524,7 +520,6 @@ async function callTool(name: string, rawArgs: unknown, ctx: McpContext): Promis
   throw invalidParams(`Unknown tool: ${name}`);
 }
 
-// Process one parsed JSON-RPC 2.0 message. Returns null for notifications (messages without an `id`).
 export async function handleMcpMessage(raw: unknown, ctx: McpContext): Promise<JsonRpcResponse | null> {
   if (!isObj(raw)) {
     return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request: expected a JSON-RPC request object" } };
@@ -541,7 +536,6 @@ export async function handleMcpMessage(raw: unknown, ctx: McpContext): Promise<J
   }
   const params = raw.params;
 
-  // Notifications have no id and expect no response.
   if (!hasId) return null;
 
   try {

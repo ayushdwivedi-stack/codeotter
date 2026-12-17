@@ -1,36 +1,19 @@
-// Git server adapters for everything that is not GitHub (GitHub goes through the gh CLI in server.ts).
-// One adapter per API family, each with the same methods, so server.ts never branches on the provider:
-//   gitea        Forgejo and Gitea (/api/v1)
-//   bitbucket    Bitbucket Cloud (api.bitbucket.org/2.0)
-//   bitbucketdc  Bitbucket Data Center (<origin>/rest/api/latest)
-//   azure        Azure DevOps Services (dev.azure.com/<org>/<project>/_apis/git)
-//   gitlab       GitLab, gitlab.com or self-managed (<origin>/api/v4)
-// Repository ids are "<forge>~<native>"; the native part is owner/name, workspace/slug, PROJECT/slug, org/project/repo
-// or group[/subgroup...]/project.
-// Every method takes the full id and strips the prefix itself. Standard library and fetch only.
-//
-// Credentials only ever go to the operator-configured origin. Redirects are refused, except the one Bitbucket Cloud
-// answers its pull request diff with, which is followed only while it stays on api.bitbucket.org.
-
+// Git server adapters for everything except GitHub.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { guardedFetch } from "./outbound.ts";
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Types. The normalized shapes below are what every caller sees; the raw API shapes further down are what each server
-// is documented to answer. Server JSON is untrusted: raw fields are optional unless the code already relies on them.
 export type ForgeKind = "gitea" | "bitbucket" | "bitbucketdc" | "azure" | "gitlab";
 export type ForgeId = "forgejo" | "gitea" | "bitbucket" | "bitbucketdc" | "azure" | "gitlab";
-// One git server's settings (config.ts FORGES). `auth` is set by the adapter.
 export interface ForgeConfig {
   kind: ForgeKind;
   label: string;
   url: string;
   token: string;
-  pb?: string; // PocketBase OAuth2 provider used for sign-in
+  pb?: string;
   signInLabel?: string;
-  fixed?: boolean; // one public origin
-  user?: string; // Bitbucket Cloud: account email for Basic auth
-  orgs?: string[]; // Azure DevOps organizations to read
+  fixed?: boolean;
+  user?: string;
+  orgs?: string[];
   auth?: () => string;
 }
 type AuthedConfig = ForgeConfig & { auth: () => string };
@@ -41,12 +24,11 @@ export interface ApiOptions {
   as?: "json" | "text" | "buffer";
   follow?: boolean;
   what?: string;
-  raw?: boolean; // Forgejo/Gitea: answer as text
+  raw?: boolean;
 }
 export interface PrFile { path: string; additions: number; deletions: number }
 export interface PrCommit { oid: string; messageHeadline: string; messageBody: string; authors: { login: string }[]; committedDate: string }
 export interface PrLabel { name: string }
-// The normalized pull request (the shape `gh pr view --json` gives for GitHub).
 export interface PullRequest {
   number: number;
   title: string;
@@ -54,7 +36,6 @@ export interface PullRequest {
   url: string;
   author: { login: string };
   updatedAt: string;
-  // when the pull request was opened ("" when the server does not say)
   createdAt?: string;
   baseRefName: string;
   headRefName: string;
@@ -68,9 +49,6 @@ export interface PullRequest {
   labels: PrLabel[];
   files: PrFile[];
   commits: PrCommit[];
-  // Review requests and reviews as far as the server's pull request JSON says (absent: it does not say). `reviewRequests`:
-  // requested reviewers (people or teams) who have not reviewed yet; `reviewedBy`: who submitted a review, CodeOtter's
-  // own excluded; `firstReviewAt`: the earliest such review. `mergedAt`: on merged pull requests (mergedPrs()).
   reviewRequests?: string[];
   reviewedBy?: string[];
   firstReviewAt?: string;
@@ -101,26 +79,18 @@ interface PullRequestInput {
   firstReviewAt?: string;
   mergedAt?: string;
 }
-// A top-level PR comment: what the marker upsert and the comment commands read.
 export interface ForgeComment { id: number | string; body: string; created_at: string; prNumber: number; user: { id: number | string; login: string } }
 interface CommentInput { id: number | string; body?: string; created_at?: string; prNumber?: number; userId?: number | string; login?: string }
 export interface ForgeUser { id: number | string | undefined; login: string }
 export interface ForgeIssue { number: number; title?: string; body?: string; state?: string; url: string; labels: string[] }
 export interface BaseCommit { sha: string; message: string; author: string }
-// A commit status, in GitHub's terms (state: success | failure | error | pending).
 export interface CommitStatus { state: string; context: string; description?: string; target_url?: string }
 export interface InlineComment { path: string; line: number; startLine?: number; body: string }
-// One comment of an inline review thread (root first). `line` is the new-file line, negative for an old-file line.
-// `thread`: the server's id for the conversation when replies address it rather than a comment (GitLab discussions).
-// One code search hit in a repository's default branch: a path, the matching line when the server reports it, a snippet.
 export interface CodeHit { path: string; line: number; snippet: string }
-// `reactions`: thumbs up / down (and equivalents) on the comment, where the list response carries them (GitHub).
 export interface ThreadComment { id: number | string; body: string; created_at: string; user: { id: number | string; login: string }; bot: boolean; path: string; line: number; hunk: string; author_association?: string; thread?: string; reactions?: Reactions }
-// Reactions on one comment, folded to up / down: 👍 ❤️ 🎉 🚀 count as up, 👎 😕 as down, anything else is ignored.
 export interface Reactions { up: number; down: number }
 const UP_REACTIONS = new Set(["+1", "thumbsup", "heart", "hooray", "tada", "rocket"]);
 const DOWN_REACTIONS = new Set(["-1", "thumbsdown", "confused"]);
-// A list of reaction names (Gitea `content`, GitLab award `name`), or GitHub's rollup object { "+1": n, ... }.
 export function countReactions(x: unknown): Reactions {
   const out: Reactions = { up: 0, down: 0 };
   const add = (name: unknown, n: number) => {
@@ -135,26 +105,18 @@ export function countReactions(x: unknown): Reactions {
 }
 export type HookHeaders = Record<string, string | undefined>;
 export interface HookMeta { event: string; delivery: string; signature: string | undefined }
-// `inThread`: the comment was posted in an inline review conversation (a candidate reply under CodeOtter's comment).
 export interface RoutedHook { repo: string; pr?: PullRequest; comment?: ForgeComment; inThread?: boolean }
 export interface FileDiffInput { oldPath: string; newPath: string; oldText: string | null; newText: string | null; binary?: boolean }
 export type DiffOp = ["=" | "+" | "-", string];
-// Where a sandbox run (core/sandbox.ts) fetches a pull request's head with git: a URL on this provider's own origin, the
-// Authorization header for it (handed to git through its environment only) and the ref.
 export interface GitFetch { url: string; header: string; ref: string }
 type HeadRef = { headRepo?: string; headRefName?: string };
 const basic = (user: string, token: string) => `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}`;
-// Bitbucket Cloud and Azure DevOps keep no pull refs: the source branch is fetched, from the fork when there is one. The
-// fork must be one of this provider's repositories in its native shape; the branch must be named (sandbox.ts checks it
-// is a ref git accepts).
 function sourceBranch(id: string, repo: string, head: HeadRef, shape: (native: string) => boolean): { repo: string; ref: string } {
   const from = head.headRepo || repo;
   if (!from.startsWith(`${id}~`) || !shape(native(from))) throw new Error(`Not a head repository on this provider: ${from.slice(0, 120)}`);
   if (!head.headRefName) throw new Error("The pull request names no source branch");
   return { repo: from, ref: `refs/heads/${head.headRefName}` };
 }
-// One adapter. Payload parameters (`normalize`, `hookBody`, `route`) take untrusted server JSON; each adapter declares
-// the raw shape it reads.
 export interface Forge {
   id: string;
   kind: ForgeKind;
@@ -174,14 +136,11 @@ export interface Forge {
   pr(repo: string, n: number): Promise<PullRequest>;
   diff(repo: string, n: number): Promise<string>;
   openPrs(repo: string): Promise<PullRequest[]>;
-  // Recently merged pull requests, newest first, from one list request (at most MERGED_MAX): review-time analytics.
   mergedPrs(repo: string): Promise<PullRequest[]>;
   file(repo: string, path: string, ref?: string): Promise<string | null>;
   baseCommits(repo: string, branch: string, n?: number): Promise<BaseCommit[]>;
   compare(repo: string, from: string, to: string): Promise<string>;
-  // Code search in one repository's default branch (related-repository context). null: the server has no code search API.
   searchCode(repo: string, term: string, limit?: number): Promise<CodeHit[] | null>;
-  // Where to clone a repository's default branch from, on a server without a code search API (core/clones.ts searches it).
   cloneSource?(repo: string): GitFetch;
   issue(repo: string, n: number): Promise<ForgeIssue | null>;
   status(repo: string, sha: string, s: CommitStatus, n?: number): Promise<unknown>;
@@ -189,22 +148,16 @@ export interface Forge {
   comment(repo: string, n: number, body: string): Promise<unknown>;
   editComment(repo: string, n: number, cid: number | string, body: string): Promise<unknown>;
   inline<C extends InlineComment>(repo: string, n: number, comments: C[], sha?: string): Promise<C[]>;
-  // Resolve the still-open inline comments this token wrote whose body `ours` accepts; where the server cannot resolve
-  // one, reply `note` instead. Returns how many were resolved or answered.
   resolveInline(repo: string, n: number, ours: (body: string) => boolean, note: string): Promise<number>;
   singleLineSuggestions?: boolean;
   multiLineSuggestions?: boolean;
   setBody(repo: string, n: number, body: string): Promise<unknown>;
   commentsSince(repo: string, since: string): Promise<ForgeComment[]>;
   trusted(repo: string, c: ForgeComment): Promise<boolean>;
-  // Whether the comment's author is one of the pull request's requested reviewers (a user, or a member of a requested team
-  // where the server can tell). Gates /override (merge-checks.ts); adapters without a reviewer list leave it out.
   requestedReviewer?(repo: string, n: number, c: ForgeComment): Promise<boolean>;
   react(repo: string, c: ForgeComment): Promise<unknown> | null;
-  // Inline review threads, each oldest first, and a reply in one. Adapters without thread replies leave them out.
   reviewThreads?(repo: string, n: number): Promise<ThreadComment[][]>;
   replyInThread?(repo: string, n: number, root: ThreadComment, body: string): Promise<unknown>;
-  // Reactions on one thread comment, read when learned rules collect signal (only where the server has an API for them).
   reactions?(repo: string, n: number, c: ThreadComment): Promise<Reactions>;
   ensureHook(repo: string, url: string, secret: string): Promise<boolean>;
   removeHook(repo: string, url: string): Promise<void>;
@@ -212,28 +165,20 @@ export interface Forge {
   hookMeta(h: HookHeaders): HookMeta;
   hookBody?(x: unknown): { event: string; delivery: string };
   route?(event: string, x: unknown): RoutedHook | null;
-  // /fix stacked: a fix branch and pull request.
   stacked: StackedOps;
 }
-// <stacked-types>
-// One file of a fix commit, at its full new text.
 export interface FixFile { path: string; content: string }
-// An open fix pull request: its number, web URL and head branch.
 export interface FixPr { number: number; url: string; branch: string }
 export interface FixCommit { branch: string; headSha: string; headBranch: string; files: FixFile[]; message: string }
 export interface StackedOps {
-  // Whether the PR's head lives in another repository; where it is left out, PullRequest.headRepo says so.
   fork?(repo: string, n: number): Promise<boolean>;
-  // The open same-repository pull request into `base` whose head branch starts with `prefix`.
   findFixPr(repo: string, base: string, prefix: string): Promise<FixPr | null>;
-  // One commit with `files` on `branch`, made from `headSha` (the branch is created there when it does not exist).
   commit(repo: string, c: FixCommit): Promise<void>;
   openPr(repo: string, o: { branch: string; base: string; title: string; body: string }): Promise<FixPr>;
   editPr(repo: string, n: number, o: { title: string; body: string }): Promise<unknown>;
 }
 export const FIX_BRANCH_RE = /^codeotter\/fix-[1-9]\d*-[0-9a-f]{7}$/;
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
-// </stacked-types>
 
 const enc = encodeURIComponent;
 const encPath = (p: string) => String(p).split("/").map(enc).join("/");
@@ -244,18 +189,15 @@ const restLines = (s: string | undefined) => lines(s).slice(1).join("\n").trim()
 const isSha = (s: string) => /^[0-9a-f]{40}$/i.test(String(s || ""));
 const iso = (v: string | number | null | undefined) => (v === undefined || v === null || v === "" ? "" : new Date(typeof v === "number" ? v : String(v)).toISOString());
 const safeFile = (p: string) => !!p && !String(p).split("/").some((s) => !s || s === "." || s === "..");
-// A server date (ISO text or epoch ms) as ISO 8601; "" for anything unreadable rather than a throw.
 const when = (v: unknown) => { const d = new Date(typeof v === "number" ? v : String(v ?? "")); return v === undefined || v === null || v === "" || Number.isNaN(d.getTime()) ? "" : d.toISOString(); };
-// Thread comments oldest first; ids may be "<thread>:<comment>" (Azure DevOps), compared by their last part.
 const byTime = (a: ThreadComment, b: ThreadComment) => a.created_at.localeCompare(b.created_at) || Number(String(a.id).split(":").pop()) - Number(String(b.id).split(":").pop());
-// The HTTP status an httpError() carries; anything else has none.
 const statusOf = (e: unknown): number | undefined => (typeof e === "object" && e !== null && "status" in e && typeof e.status === "number" ? e.status : undefined);
 
 export function httpError(label: string, method: string, what: string, status: number): HttpError {
   return Object.assign(new Error(`${label} ${method} ${what} failed (${status})`), { status });
 }
 
-// fetch with the forge's credentials. `as`: json | text | buffer. `follow`: same-origin redirects allowed (Bitbucket diff).
+/** Sends credentials to the configured origin only; `follow` allows same-origin redirects. */
 async function http(f: AuthedConfig, url: string, { method = "GET", body, as = "json", follow = false, what }: ApiOptions = {}): Promise<unknown> {
   const origin = new URL(url).origin;
   let res: Response;
@@ -268,7 +210,6 @@ async function http(f: AuthedConfig, url: string, { method = "GET", body, as = "
         authorization: f.auth(),
         accept: as === "json" ? "application/json" : "*/*",
         "user-agent": "CodeOtter",
-        // fetch names a form's multipart boundary itself
         ...(body !== undefined && !(body instanceof FormData) ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
@@ -280,7 +221,6 @@ async function http(f: AuthedConfig, url: string, { method = "GET", body, as = "
     url = next.href;
   }
   if (!res.ok) throw httpError(f.label, method, what || new URL(url).pathname, res.status);
-  // Azure DevOps answers a bad or expired token with 203 and a sign-in page: that is a 401
   if (res.status === 203) throw httpError(f.label, method, what || new URL(url).pathname, 401);
   if (res.status === 204) return null;
   if (as === "text") return res.text();
@@ -290,8 +230,6 @@ async function http(f: AuthedConfig, url: string, { method = "GET", body, as = "
 }
 const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => { if (statusOf(e) === 404) return null; throw e; });
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Line diff (Myers) and unified-diff text, for Azure DevOps (no diff endpoint) and Bitbucket Data Center (JSON diffs).
 export function diffLines(a: string[], b: string[], maxD = 2000): DiffOp[] {
   let s = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
@@ -368,7 +306,6 @@ const textLines = (t: string) => {
   if (l.at(-1) === "") l.pop();
   return l.map((x) => x.replace(/\r$/, ""));
 };
-// One file's section of a unified diff. oldText/newText null = the file does not exist on that side.
 export function fileDiff({ oldPath, newPath, oldText, newText, binary = false }: FileDiffInput): string {
   const a = oldPath || newPath, b = newPath || oldPath;
   const head = [`diff --git a/${a} b/${b}`];
@@ -380,7 +317,6 @@ export function fileDiff({ oldPath, newPath, oldText, newText, binary = false }:
   if (!body.length) return head.length > 1 ? head.join("\n") : "";
   return [...head, `--- ${oldText === null ? "/dev/null" : `a/${a}`}`, `+++ ${newText === null ? "/dev/null" : `b/${b}`}`, ...body].join("\n");
 }
-// +/- line counts per file from unified diff text.
 export function diffStats(diff: string): PrFile[] {
   const files = new Map<string, PrFile>();
   let cur: PrFile | null = null;
@@ -395,8 +331,6 @@ export function diffStats(diff: string): PrFile[] {
 }
 const isBinary = (buf: Buffer) => buf.subarray(0, 8000).includes(0);
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The normalized pull request every caller sees (the shape `gh pr view --json` gives for GitHub).
 const pullRequest = (o: PullRequestInput): PullRequest => ({
   number: o.number, title: o.title || "", body: o.body || "", url: o.url,
   author: { login: o.author || "unknown" }, updatedAt: o.updatedAt || "", createdAt: o.createdAt || "",
@@ -410,21 +344,16 @@ const pullRequest = (o: PullRequestInput): PullRequest => ({
   ...(o.firstReviewAt ? { firstReviewAt: o.firstReviewAt } : {}),
   ...(o.mergedAt ? { mergedAt: o.mergedAt } : {}),
 });
-// Reviewer names: strings only, trimmed, no blanks or repeats.
 const names = (xs: unknown[]): string[] => [...new Set(xs.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean))];
 export const MERGED_MAX = 50;
-// A review CodeOtter posted itself (inline suggestions): never a person's review.
 export const ownReview = (body: unknown) => /CodeOtter inline suggestion/i.test(String(body || "").replace(/\*/g, ""));
 const commit = (oid: string, message: string | undefined, login: string | undefined, date: string | undefined): PrCommit => ({ oid, messageHeadline: firstLine(message), messageBody: restLines(message), authors: [{ login: login || "" }], committedDate: date || "" });
-// A top-level PR comment: what the marker upsert and the comment commands read.
 const comment = (o: CommentInput): ForgeComment => ({ id: o.id, body: o.body || "", created_at: o.created_at || "", prNumber: o.prNumber || 0, user: { id: o.userId ?? "", login: o.login || "" } });
 const STATE: Record<string, Record<string, string>> = {
   bitbucket: { success: "SUCCESSFUL", failure: "FAILED", error: "FAILED", pending: "INPROGRESS" },
   azure: { success: "succeeded", failure: "failed", error: "error", pending: "pending" },
 };
 
-// =====================================================================================================================
-// Forgejo / Gitea
 interface GiteaUser { id?: number; login?: string; username?: string }
 interface GiteaLabel { name?: string }
 interface GiteaPull {
@@ -464,12 +393,9 @@ function gitea(id: string, f: AuthedConfig): Forge {
     number: p.number, title: p.title, body: p.body, url: `${f.url}/${native(repo)}/pulls/${p.number}`,
     author: p.user?.login, updatedAt: p.updated_at, createdAt: p.created_at,
     baseRefName: p.base?.ref, headRefName: p.head?.ref, headRefOid: p.head?.sha,
-    // Fork head content lives in the fork, not in the base repository's branch namespace.
     headRepo: p.head?.repo?.full_name ? `${id}~${p.head.repo.full_name}` : repo,
     additions: p.additions, deletions: p.deletions, changedFiles: p.changed_files ?? files?.length,
     state: p.merged ? "MERGED" : String(p.state || "open").toUpperCase(), isDraft: !!p.draft, labels: p.labels || [], files, commits,
-    // pending requests only: a reviewer who submits leaves the list; the list carries no submitted reviews. The server
-    // sends null for none, so only a missing key means it does not say.
     reviewRequests: p.requested_reviewers === undefined ? undefined : [...(p.requested_reviewers || []).map((u) => u?.login || u?.username), ...(p.requested_reviewers_teams || []).map((t) => t?.name)],
     mergedAt: p.merged_at || undefined,
   });
@@ -479,7 +405,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
     prUrl: (repo, n) => `${f.url}/${native(repo)}/pulls/${n}`,
     issueUrl: (repo, n) => `${f.url}/${native(repo)}/issues/${n}`,
     repoUrl: (repo) => `${f.url}/${native(repo)}`,
-    // the base repository keeps every pull request's head, forks included
     fetchSource: (repo, n) => ({ url: `${f.url}/${native(repo)}.git`, header: f.auth(), ref: `refs/pull/${n}/head` }),
     parsePr(u) {
       const m = u.pathname.match(/^\/([\w][\w.-]*\/[\w][\w.-]*)\/pulls\/([1-9]\d*)$/);
@@ -500,7 +425,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
       if (commits.length && !commits.some((c) => c.sha === p.head?.sha)) throw new Error("The git server is updating this pull request after a push. Retry the review shortly.");
       return normalize(p, repo,
         files.map((x) => ({ path: x.filename, additions: Number(x.additions) || 0, deletions: Number(x.deletions) || 0 })),
-        // newest first from the server; the incremental engine expects oldest first
         commits.reverse().map((c) => commit(c.sha, c.commit?.message, c.author?.login || c.commit?.author?.name, c.commit?.author?.date)));
     },
     diff: (repo, n) => api<string>(`${r(repo)}/pulls/${n}.diff`, { raw: true }),
@@ -517,7 +441,7 @@ function gitea(id: string, f: AuthedConfig): Forge {
       const rows = await api<GiteaCommit[]>(`${r(repo)}/commits?sha=${enc(branch)}&limit=${n}`);
       return (Array.isArray(rows) ? rows : []).map((c) => ({ sha: String(c.sha || "").slice(0, 7), message: firstLine(c.commit?.message).trim(), author: c.author?.login || c.commit?.author?.name || "" }));
     },
-    searchCode: async () => null, // Forgejo/Gitea expose no code search API: cloneSource instead
+    searchCode: async () => null,
     cloneSource(repo) {
       if (!f.url) throw new Error(`Set the ${f.label} server under Admin / Git providers`);
       if (!f.token) throw new Error(`Configure an access token in Admin / Git providers / ${f.label}`);
@@ -532,10 +456,9 @@ function gitea(id: string, f: AuthedConfig): Forge {
       return i?.number ? { number: i.number, title: i.title, body: i.body, state: i.state, url: `${f.url}/${native(repo)}/issues/${n}`, labels: (i.labels || []).map((l) => l?.name || String(l)) } : null;
     },
     status: (repo, sha, s) => api(`${r(repo)}/statuses/${sha}`, { method: "POST", body: s }),
-    comments: async (repo, n) => (await api<GiteaComment[] | null>(`${r(repo)}/issues/${n}/comments`) || []).map(toComment), // ignores page/limit
+    comments: async (repo, n) => (await api<GiteaComment[] | null>(`${r(repo)}/issues/${n}/comments`) || []).map(toComment),
     comment: (repo, n, body) => api(`${r(repo)}/issues/${n}/comments`, { method: "POST", body: { body } }),
     editComment: (repo, _n, cid, body) => api(`${r(repo)}/issues/comments/${Number(cid)}`, { method: "PATCH", body: { body } }),
-    // One review with every comment; a line outside the diff fails the whole review (400/422), so all fall back.
     async inline(repo, n, list0, sha) {
       try {
         await api(`${r(repo)}/pulls/${n}/reviews`, { method: "POST", body: {
@@ -548,7 +471,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
         return list0;
       }
     },
-    // The API cannot resolve a conversation: one PR comment names every fixed one instead.
     async resolveInline(repo, n, ours, note) {
       const me = await api<GiteaUser | null>("user");
       const open: GiteaReviewComment[] = [];
@@ -588,7 +510,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
       }
       return false;
     },
-    // The API has no reply-to link: the server groups a conversation by file and line, and so does this.
     async reviewThreads(repo, n) {
       const reviews = (await list<GiteaReview>(`${r(repo)}/pulls/${n}/reviews`)).filter((v) => Number.isSafeInteger(Number(v?.id)) && v.state !== "PENDING");
       const rows = (await Promise.all(reviews.map((v) => api<GiteaReviewComment[] | null>(`${r(repo)}/pulls/${n}/reviews/${Number(v.id)}/comments`)))).flatMap((x) => (Array.isArray(x) ? x : []));
@@ -604,7 +525,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
     replyInThread: (repo, n, root, body) => api(`${r(repo)}/pulls/${n}/reviews`, { method: "POST", body: {
       event: "COMMENT", body: "", comments: [{ path: root.path, new_position: root.line > 0 ? root.line : 0, old_position: root.line < 0 ? -root.line : 0, body }],
     } }),
-    // review comments are issue comments to the reactions API
     async reactions(repo, _n, c) {
       if (!Number.isSafeInteger(Number(c.id))) return { up: 0, down: 0 };
       const rows = await orNull(api<{ content?: unknown }[] | null>(`${r(repo)}/issues/comments/${Number(c.id)}/reactions`));
@@ -620,7 +540,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
       const hooks = await api<GiteaHook[] | null>(`${r(repo)}/hooks`).catch((): GiteaHook[] => []);
       for (const h of Array.isArray(hooks) ? hooks : []) if (h?.config?.url === url && Number.isSafeInteger(Number(h.id))) await api(`${r(repo)}/hooks/${Number(h.id)}`, { method: "DELETE" }).catch(() => {});
     },
-    // Branches are created from the head commit and never moved: a re-run adds a commit on top of the fix branch.
     stacked: {
       async findFixPr(repo, base, prefix) {
         const own = native(repo);
@@ -630,7 +549,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
       async commit(repo, c) {
         const at = await orNull(api<{ commit?: { id?: string } } | null>(`${r(repo)}/branches/${encPath(c.branch)}`));
         if (!at) {
-          // old_ref_name (a commit) on current servers; older ones read old_branch_name, checked against the head below
           const made = await api<{ commit?: { id?: string } } | null>(`${r(repo)}/branches`, { method: "POST", body: { new_branch_name: c.branch, old_ref_name: c.headSha, old_branch_name: c.headBranch } });
           if (made?.commit?.id && made.commit.id !== c.headSha) {
             await api(`${r(repo)}/branches/${encPath(c.branch)}`, { method: "DELETE" }).catch(() => {});
@@ -654,8 +572,6 @@ function gitea(id: string, f: AuthedConfig): Forge {
   };
 }
 
-// =====================================================================================================================
-// Bitbucket Cloud. An Atlassian API token with the account email (Basic), or a workspace/repository access token (Bearer).
 const BB_API = "https://api.bitbucket.org/2.0";
 interface BbUser { nickname?: string; username?: string; display_name?: string; account_id?: string; uuid?: string }
 interface BbRepoRef { links?: { html?: { href?: string } }; full_name?: string }
@@ -682,13 +598,11 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
     if (path.split(/[/?]/).some((p) => p === "." || p === "..")) throw new Error("Invalid git server API path");
     return http(f, `${BB_API}/${path}`, { ...opts, what: path.split("?")[0] }) as Promise<T>;
   };
-  // Paged lists follow `next`, which must stay on the API origin.
   const list = async <T = unknown>(path: string, max = 2000): Promise<T[]> => {
     const rows: T[] = [];
     let url = `${BB_API}/${path}${path.includes("?") ? "&" : "?"}pagelen=50`;
     while (url && rows.length < max) {
       if (!url.startsWith(`${BB_API}/`)) throw new Error("Invalid Bitbucket page link");
-      // a pull request's diffstat answers with a redirect to the repository diffstat; same origin only
       const page = await http(f, url, { what: path.split("?")[0], follow: true }) as BbPage<T> | null;
       rows.push(...(page?.values || []));
       url = page?.next || "";
@@ -708,17 +622,13 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       number: p.id, title: p.title, body: p.description || p.summary?.raw, url: `https://bitbucket.org/${native(repo)}/pull-requests/${p.id}`,
       author: login(p.author), updatedAt: p.updated_on, createdAt: p.created_on,
       baseRefName: p.destination?.branch?.name, headRefName: p.source?.branch?.name,
-      // the PR object carries a 12-character hash; the commit list has the full one
       headRefOid: commits?.length ? commits.at(-1)?.oid : p.source?.commit?.hash,
       headRepo: src && src !== native(repo) ? `${id}~${src}` : repo,
       files, commits, state: ({ OPEN: "OPEN", MERGED: "MERGED", DECLINED: "CLOSED", SUPERSEDED: "CLOSED" } as Record<string, string>)[String(p.state)] || String(p.state || "OPEN"), isDraft: !!p.draft,
       ...reviewState(p),
-      // the API has no merge time: a merged pull request's last update stands in
       mergedAt: p.state === "MERGED" ? p.updated_on : undefined,
     });
   };
-  // Reviewers and participants (in the list only with fields=+values.reviewers,+values.participants): a participant who
-  // approved or requested changes has reviewed; a reviewer who has not is a pending request.
   const who = (u: BbUser | null | undefined) => u?.account_id || u?.uuid || login(u);
   const reviewState = (p: BbPull): Pick<PullRequestInput, "reviewRequests" | "reviewedBy"> => {
     if (!Array.isArray(p.reviewers) && !Array.isArray(p.participants)) return {};
@@ -727,7 +637,6 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
     return { reviewedBy: done.map((x) => login(x?.user)), reviewRequests: (p.reviewers || []).filter((u) => !!u && !doneIds.has(who(u))).map(login) };
   };
   const toComment = (c: BbComment, n: number) => comment({ id: c.id, body: c.content?.raw, created_at: c.created_on, prNumber: n, userId: c.user?.account_id || c.user?.uuid, login: login(c.user) });
-  // The source branch lives in the destination repository: not a fork.
   const ownBranch = (p: BbPull) => !!nativeOf(p.source?.repository) && nativeOf(p.source?.repository) === nativeOf(p.destination?.repository);
   const topLevel = (c: BbComment) => !c.inline && !c.parent && !c.deleted;
   return {
@@ -735,8 +644,6 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
     prUrl: (repo, n) => `https://bitbucket.org/${native(repo)}/pull-requests/${n}`,
     issueUrl: (repo, n) => `https://bitbucket.org/${native(repo)}/issues/${n}`,
     repoUrl: (repo) => `https://bitbucket.org/${native(repo)}`,
-    // no pull refs: the source branch, from the fork when there is one. Git takes API tokens as x-bitbucket-api-token-auth.
-    // A fork in another workspace is fetched with this provider's token: it needs read access there.
     fetchSource(repo, _n, head) {
       const src = sourceBranch(id, repo, head, (x) => /^[\w][\w.-]*\/[\w][\w.-]*$/.test(x));
       return { url: `https://bitbucket.org/${native(src.repo)}.git`, header: basic(f.user ? "x-bitbucket-api-token-auth" : "x-token-auth", f.token), ref: src.ref };
@@ -773,9 +680,7 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       const page = await api<BbPage<BbCommit> | null>(`${r(repo)}/commits?include=${enc(branch)}&pagelen=${n}`);
       return (page?.values || []).map((c) => ({ sha: String(c.hash || "").slice(0, 7), message: firstLine(c.message).trim(), author: login(c.author?.user) || String(c.author?.raw || "").replace(/\s*<.*>$/, "") }));
     },
-    // "a..b" is what a has that b lacks, from their merge base
     compare: (repo, from, to) => api<string>(`${r(repo)}/diff/${enc(to)}..${enc(from)}`, { as: "text" }),
-    // Workspace code search, narrowed to the one repository
     async searchCode(repo, term, limit = 5) {
       const [ws, slug] = native(repo).split("/");
       const page = await api<{ values?: BbCodeHit[] } | null>(`workspaces/${enc(ws)}/search/code?search_query=${enc(`"${term}" repo:${slug}`)}&pagelen=${Math.min(20, limit)}`);
@@ -792,7 +697,6 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
     comments: async (repo, n) => (await list<BbComment>(`${r(repo)}/pullrequests/${n}/comments`)).filter(topLevel).map((c) => toComment(c, n)),
     comment: (repo, n, body) => api(`${r(repo)}/pullrequests/${n}/comments`, { method: "POST", body: { content: { raw: body } } }),
     editComment: (repo, n, cid, body) => api(`${r(repo)}/pullrequests/${n}/comments/${Number(cid)}`, { method: "PUT", body: { content: { raw: body } } }),
-    // One comment per line; any the server cannot anchor are returned for the fallback comment.
     async inline(repo, n, list0) {
       const failed: typeof list0 = [];
       for (const c of list0) {
@@ -824,7 +728,6 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       const p = await api<BbPull>(`${r(repo)}/pullrequests/${n}`);
       return api(`${r(repo)}/pullrequests/${n}`, { method: "PUT", body: { title: p.title, description: body } });
     },
-    // No repository-wide comment feed: the open pull requests updated since, then their comments since.
     async commentsSince(repo, since) {
       const q = enc(`state="OPEN" AND updated_on>${new Date(since).toISOString()}`);
       const prs = await list<BbPull>(`${r(repo)}/pullrequests?q=${q}&sort=-updated_on`, 30);
@@ -835,14 +738,12 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       }
       return out;
     },
-    // Write access on the repository. Reading another user's permission needs an admin token; without it nobody is trusted.
     async trusted(repo, c) {
       const who = String(c.user?.id || "");
       if (!who || /[/?#\s]/.test(who)) return false;
       const p = await api<{ permission?: string } | null>(`${r(repo)}/permissions-config/users/${enc(who)}`).catch((e: unknown) => { if ([401, 403, 404].includes(statusOf(e) ?? 0)) return null; throw e; });
       return ["admin", "write"].includes(String(p?.permission || ""));
     },
-    // Bitbucket Cloud has no reviewer teams: the reviewer list is accounts, matched by account id.
     async requestedReviewer(repo, n, c) {
       const who = String(c.user?.id || "");
       if (!who) return false;
@@ -850,14 +751,13 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       return (p?.reviewers || []).some((u) => !!u && (u.account_id === who || u.uuid === who));
     },
     react: () => null,
-    // Inline comments and their replies (parent.id), grouped under the first comment of each chain; line < 0: old side.
     async reviewThreads(repo, n) {
       const rows = (await list<BbComment>(`${r(repo)}/pullrequests/${n}/comments`)).filter((c) => Number.isSafeInteger(Number(c?.id)));
       const byId = new Map(rows.map((c) => [Number(c.id), c]));
       const threads = new Map<number, ThreadComment[]>();
       for (const c of rows) {
         let root = c;
-        for (let i = 0; i < 50 && root.parent && byId.has(Number(root.parent.id)); i++) root = byId.get(Number(root.parent.id))!; // has() just above
+        for (let i = 0; i < 50 && root.parent && byId.has(Number(root.parent.id)); i++) root = byId.get(Number(root.parent.id))!;
         const to = Number(root.inline?.to) || 0, from = Number(root.inline?.from) || 0;
         const path = String(root.inline?.path || ""), line = to > 0 ? to : from > 0 ? -from : 0;
         if (c.deleted || root.parent || !line || !safeFile(path)) continue;
@@ -880,10 +780,7 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       const hooks = await list<BbHook>(`${r(repo)}/hooks`).catch((): BbHook[] => []);
       for (const h of hooks) if (h?.url === url && /^\{[0-9a-f-]+\}$/i.test(String(h.uuid || ""))) await api(`${r(repo)}/hooks/${enc(h.uuid)}`, { method: "DELETE" }).catch(() => {});
     },
-    // The src API commits multipart file parts on a branch, made at `parents` when it is new; an existing one is never moved:
-    // a re-run adds a commit on top. An upload drops the executable bit and turns a symbolic link into a file, so those are refused.
     stacked: {
-      // a deleted fork has no source repository
       async fork(repo, n) {
         const p = await api<BbPull>(`${r(repo)}/pullrequests/${n}`);
         return !ownBranch(p);
@@ -894,7 +791,6 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
       },
       async commit(repo, c) {
         if (!isSha(c.headSha) || !FIX_BRANCH_RE.test(c.branch)) throw new Error("Invalid head commit or branch");
-        // a form field name cannot carry a quote or a line break unchanged
         if (c.files.some((x) => !safeFile(x.path) || /["\r\n]/.test(x.path))) throw new Error("Invalid file path");
         const at = await orNull(api<{ target?: { hash?: string } } | null>(`${r(repo)}/refs/branches/${encPath(c.branch)}`));
         const parent = at ? String(at.target?.hash || "") : c.headSha;
@@ -902,14 +798,13 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
         const form = new FormData();
         form.append("message", c.message);
         form.append("branch", c.branch);
-        form.append("parents", parent); // 409 when the branch has moved since
+        form.append("parents", parent);
         let changed = false;
         for (const x of c.files) {
           const src = `${r(repo)}/src/${parent}/${encPath(x.path)}`;
           if (at && (await orNull(api<string>(src, { as: "text" }))) === x.content) continue;
           const meta = await orNull(api<{ attributes?: unknown } | null>(`${src}?format=meta`));
           if (/\b(?:executable|link)\b/.test(String(meta?.attributes ?? ""))) throw new Error(`${x.path} is executable or a symbolic link, which the Bitbucket commit API would not keep. Use /fix for suggestions`);
-          // the leading slash keeps a file named "message" or "branch" apart from those fields
           form.append(`/${x.path}`, new Blob([x.content]), x.path.split("/").pop());
           changed = true;
         }
@@ -919,29 +814,23 @@ function bitbucket(id: string, f: AuthedConfig): Forge {
         const p = await api<BbPull>(`${r(repo)}/pullrequests`, { method: "POST", body: { title: o.title, description: o.body, source: { branch: { name: o.branch } }, destination: { branch: { name: o.base } }, close_source_branch: true } });
         return { number: p.id, url: `https://bitbucket.org/${native(repo)}/pull-requests/${p.id}`, branch: o.branch };
       },
-      // an update without reviewers clears them
       async editPr(repo, n, o) {
         const p = await api<BbPull>(`${r(repo)}/pullrequests/${n}`);
         return api(`${r(repo)}/pullrequests/${n}`, { method: "PUT", body: { title: o.title, description: o.body, reviewers: (p.reviewers || []).flatMap((u) => (u?.uuid ? [{ uuid: u.uuid }] : [])) } });
       },
     },
     hookMeta: (h) => ({ event: String(h["x-event-key"] || ""), delivery: String(h["x-request-uuid"] || ""), signature: h["x-hub-signature"] }),
-    // -> { repo, pr } | { repo, comment } | null
     route(event: string, x: BbEvent | null | undefined) {
       const p = x?.pullrequest;
       if (!p) return null;
       const repo = `${id}~${nativeOf(p.destination?.repository || x.repository)}`;
-      // pushes to the source branch arrive as pullrequest:push, edits as pullrequest:updated
       if (["pullrequest:created", "pullrequest:updated", "pullrequest:push"].includes(event)) return p.state === "OPEN" ? { repo, pr: normalize(p, repo) } : null;
-      // a reply (it has a parent): maybe one under CodeOtter's inline comment
       if (event === "pullrequest:comment_created" && x.comment && !x.comment.deleted) return { repo, comment: toComment(x.comment, p.id), ...(x.comment.parent ? { inThread: true } : {}) };
       return null;
     },
   };
 }
 
-// =====================================================================================================================
-// Bitbucket Data Center. An HTTP access token (Bearer).
 interface DcUser { slug?: string; name?: string; id?: number }
 interface DcRepoRef { project?: { key?: string; type?: string }; slug?: string }
 interface DcPull {
@@ -984,7 +873,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
   const r = (repo: string) => { const [key, slug] = native(repo).split("/"); return `projects/${enc(key)}/repos/${enc(slug)}`; };
   const nativeOf = (repository: DcRepoRef | undefined) => `${repository?.project?.key || ""}/${repository?.slug || ""}`;
   const web = (repo: string) => { const [key, slug] = native(repo).split("/"); return `${f.url}/projects/${key}/repos/${slug}`; };
-  // The source branch lives in the target repository: not a fork.
   const ownBranch = (p: DcPull) => !!p.fromRef?.repository?.slug && nativeOf(p.fromRef.repository) === nativeOf(p.toRef?.repository);
   const login = (u: DcUser | undefined) => u?.slug || u?.name || "";
   const toComment = (c: DcComment, n: number) => comment({ id: c.id, body: c.text, created_at: iso(c.createdDate), prNumber: n, userId: c.author?.id, login: login(c.author) });
@@ -996,7 +884,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       baseRefName: p.toRef?.displayId, headRefName: p.fromRef?.displayId, headRefOid: p.fromRef?.latestCommit,
       headRepo: src !== "/" && src !== native(repo) ? `${id}~${src}` : repo,
       files, commits, state: ({ OPEN: "OPEN", MERGED: "MERGED", DECLINED: "CLOSED" } as Record<string, string>)[String(p.state)] || String(p.state || "OPEN"), isDraft: !!p.draft,
-      // a reviewer's status: UNAPPROVED until they approve or mark it as needing work
       ...(Array.isArray(p.reviewers) ? {
         reviewRequests: p.reviewers.filter((x) => !!x?.user && x.status !== "APPROVED" && x.status !== "NEEDS_WORK" && !x.approved).map((x) => login(x?.user)),
         reviewedBy: p.reviewers.filter((x) => !!x?.user && (x.status === "APPROVED" || x.status === "NEEDS_WORK" || x.approved)).map((x) => login(x?.user)),
@@ -1004,7 +891,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       mergedAt: p.state === "MERGED" && p.closedDate ? iso(p.closedDate) : undefined,
     });
   };
-  // JSON diff -> unified text
   const unified = (d: DcDiff | null) => (d?.diffs || []).map((x) => {
     const a = x.source?.toString || "", b = x.destination?.toString || "";
     const head = [`diff --git a/${a || b} b/${b || a}`, ...(!a ? ["new file mode 100644"] : []), ...(!b ? ["deleted file mode 100644"] : [])];
@@ -1030,7 +916,7 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
     },
     parseRepo(rest) { const m = rest.match(/^projects\/([\w][\w.-]*)\/repos\/([\w][\w.-]*)(?:\/.*)?$/); return m ? `${m[1]}/${m[2]}` : /^[\w][\w.-]*\/[\w][\w.-]*$/.test(rest) ? rest : null; },
     async test() { await api("repos?limit=1"); return `Connected to ${f.label}`; },
-    me: async () => null, // comments are matched by the CodeOtter marker alone
+    me: async () => null,
     listRepos: async () => (await list<DcRepoRef>("repos")).filter((x) => x.project?.type !== "PERSONAL").map((x) => `${id}~${nativeOf(x)}`),
     repoExists: (repo) => api(r(repo)).then(() => true),
     async pr(repo, n) {
@@ -1049,15 +935,12 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       const page = await api<DcPage<DcCommit> | null>(`${r(repo)}/commits?until=${enc(branch)}&limit=${n}`);
       return (page?.values || []).map((c) => ({ sha: String(c.id || "").slice(0, 7), message: firstLine(c.message).trim(), author: login(c.author) || c.author?.name || "" }));
     },
-    // The search REST API (Bitbucket 6.0+ with its search server) on the configured origin, narrowed to the repository.
-    // null: the server has no search (404).
     async searchCode(repo, term, limit = 5) {
       const [key, slug] = native(repo).split("/");
       const res = await api<{ code?: { values?: DcCodeHit[] } } | null>("search/latest/search", { method: "POST", body: {
         query: `"${term.replace(/"/g, "")}" project:${key} repo:${slug}`, entities: { code: {} }, limits: { primary: Math.min(20, limit), secondary: 0 },
       } }).catch((e: unknown) => { if (statusOf(e) === 404) return undefined; throw e; });
       if (res === undefined) return null;
-      // hit lines are HTML-escaped text with the match wrapped in <em>: drop only those tags, then unescape
       const text = (s: string | undefined) => String(s || "").replace(/<\/?em>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;/g, "'").replace(/&amp;/g, "&");
       return (Array.isArray(res?.code?.values) ? res.code.values : [])
         .filter((v) => !!v && (!v.repository || nativeOf(v.repository).toLowerCase() === native(repo).toLowerCase()))
@@ -1068,7 +951,7 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
         }).filter((h) => safeFile(h.path));
     },
     compare: async (repo, from, to) => unified(await api<DcDiff | null>(`${r(repo)}/compare/diff?from=${enc(to)}&to=${enc(from)}&contextLines=3`)),
-    issue: async () => null, // issues live in Jira
+    issue: async () => null,
     status: (_repo, sha, s) => api(`build-status/1.0/commits/${enc(sha)}`, { method: "POST", body: { state: STATE.bitbucket[s.state] || "FAILED", key: s.context, name: s.context, url: s.target_url, description: s.description } }),
     comments,
     comment: (repo, n, body) => api(`${r(repo)}/pull-requests/${n}/comments`, { method: "POST", body: { text: body } }),
@@ -1080,7 +963,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       const failed: typeof list0 = [];
       for (const c of list0) {
         let ok = false;
-        // the server wants to know whether the line was added or is context; try both
         for (const lineType of ["ADDED", "CONTEXT"]) {
           try {
             await api(`${r(repo)}/pull-requests/${n}/comments`, { method: "POST", body: { text: c.body, anchor: { path: c.path, line: c.line, lineType, fileType: "TO", diffType: "EFFECTIVE" } } });
@@ -1094,7 +976,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       }
       return failed;
     },
-    // Matched by the CodeOtter marker alone (no me()). Resolving a thread needs Bitbucket 8.9+; older servers get a reply.
     async resolveInline(repo, n, ours, note) {
       const open = (await list<DcActivity>(`${r(repo)}/pull-requests/${n}/activities`, 1000))
         .filter((a): a is DcActivity & { comment: DcComment } => a.action === "COMMENTED" && !!a.comment && !!a.commentAnchor && !a.comment.threadResolved && ours(String(a.comment.text || "")) && Number.isSafeInteger(Number(a.comment.id)));
@@ -1106,7 +987,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       }
       return open.length;
     },
-    // An anchored comment with its nested replies is a thread, oldest first; line < 0 is a line on the old (FROM) side.
     async reviewThreads(repo, n) {
       const nested = new Set<number>();
       const walk = (c: DcComment, out: DcComment[], depth: number): DcComment[] => {
@@ -1118,7 +998,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
         }
         return out;
       };
-      // activities come newest first and may name one comment more than once: the first (newest) is kept
       const seen = new Set<number>();
       const roots = (await list<DcActivity>(`${r(repo)}/pull-requests/${n}/activities`, 1000))
         .filter((a): a is DcActivity & { comment: DcComment } => a.action === "COMMENTED" && !!a.comment && Number.isSafeInteger(Number(a.comment.id)) && !!(a.commentAnchor || a.comment.anchor))
@@ -1146,7 +1025,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       for (const p of prs) out.push(...(await comments(repo, p.id)).filter((c) => Date.parse(c.created_at) > t));
       return out;
     },
-    // A direct user grant on the repository or its project. Group grants are not resolved: those users are not trusted.
     async trusted(repo, c) {
       const who = String(c.user?.login || "");
       if (!/^[\w][\w.@+-]*$/.test(who)) return false;
@@ -1174,8 +1052,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       const hooks = await list<DcHook>(`${r(repo)}/webhooks`, 200).catch((): DcHook[] => []);
       for (const h of hooks) if (h?.url === url && Number.isSafeInteger(Number(h.id))) await api(`${r(repo)}/webhooks/${Number(h.id)}`, { method: "DELETE" }).catch(() => {});
     },
-    // The branch is made at the head commit and never moved. The file-edit API makes one commit per file, each on top of the
-    // last; it refuses (409) an edit that changes nothing, so a re-run commits only the files that differ.
     stacked: {
       async fork(repo, n) {
         const p = await api<DcPull>(`${r(repo)}/pull-requests/${n}`);
@@ -1199,7 +1075,7 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
           form.append("content", new Blob([x.content]), x.path.split("/").pop());
           form.append("message", c.message);
           form.append("branch", c.branch);
-          if (now !== null) form.append("sourceCommitId", tip); // left out for a file the branch does not have
+          if (now !== null) form.append("sourceCommitId", tip);
           tip = String((await api<DcCommit | null>(`${r(repo)}/browse/${encPath(x.path)}`, { method: "PUT", body: form }))?.id || "");
         }
       },
@@ -1209,7 +1085,6 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
         const p = await api<DcPull>(`${r(repo)}/pull-requests`, { method: "POST", body: { title: o.title, description: o.body, fromRef: ref(o.branch), toRef: ref(o.base) } });
         return { number: p.id, url: `${web(repo)}/pull-requests/${p.id}`, branch: o.branch };
       },
-      // an update needs the current version, and one without reviewers clears them
       async editPr(repo, n, o) {
         const p = await api<DcPull>(`${r(repo)}/pull-requests/${n}`);
         return api(`${r(repo)}/pull-requests/${n}`, { method: "PUT", body: { version: p.version, title: o.title, description: o.body, reviewers: (p.reviewers || []).flatMap((x) => (x?.user?.name ? [{ user: { name: x.user.name } }] : [])) } });
@@ -1221,18 +1096,13 @@ function bitbucketdc(id: string, f: AuthedConfig): Forge {
       if (!p) return null;
       const repo = `${id}~${nativeOf(p.toRef?.repository)}`;
       if (event === "pr:opened" || event === "pr:from_ref_updated") return p.state === "OPEN" ? { repo, pr: normalize(p, repo) } : null;
-      // a reply (it has a parent): maybe one under CodeOtter's inline comment
       if (event === "pr:comment:added" && x.comment) return { repo, comment: toComment(x.comment, p.id), ...(x.commentParentId ? { inThread: true } : {}) };
       return null;
     },
   };
 }
 
-// =====================================================================================================================
-// Azure DevOps Services. A personal access token (Basic, empty user) and the organizations it may read.
-// Azure has no unified-diff endpoint: the diff is built here from the blobs of each changed file.
 const AZ = "https://dev.azure.com";
-// Code Search (a Microsoft extension) answers on its own fixed host, with the same token.
 const AZ_SEARCH = "https://almsearch.dev.azure.com";
 const AZ_SEG = /^[\w](?:[\w. -]*[\w.-])?$/;
 export const AZURE_MAX_DESCRIPTION = 4000;
@@ -1267,17 +1137,13 @@ interface BlobRead { text: string | null; binary?: boolean }
 function azure(id: string, f: AuthedConfig): Forge {
   f.auth = () => `Basic ${Buffer.from(`:${f.token}`).toString("base64")}`;
   const parts = (repo: string) => native(repo).split("/");
-  // path under dev.azure.com/<org>/..., with api-version added
   const api = <T = unknown>(path: string, opts: ApiOptions = {}): Promise<T> => {
     if (!f.token) throw new Error(`Configure an access token in Admin / Git providers / ${f.label}`);
     if (path.split(/[/?]/).some((p) => p === "." || p === "..")) throw new Error("Invalid git server API path");
-    // a path that names its own api-version keeps it (connectionData only exists as a preview)
     return http(f, path.includes("api-version=") ? `${AZ}/${path}` : `${AZ}/${path}${path.includes("?") ? "&" : "?"}api-version=7.1`, { ...opts, what: path.split("?")[0] }) as Promise<T>;
   };
   const g = (repo: string) => { const [org, project, name] = parts(repo); return `${enc(org)}/${enc(project)}/_apis/git/repositories/${enc(name)}`; };
   const web = (repo: string) => { const [org, project, name] = parts(repo); return `${AZ}/${enc(org)}/${enc(project)}/_git/${enc(name)}`; };
-  // org/project/repo from a repository's webUrl or remoteUrl: dev.azure.com/<org>/<project>/_git/<repo> (remoteUrl may
-  // carry "<org>@"), or the older <org>.visualstudio.com/[DefaultCollection/]<project>/_git/<repo>
   const nativeOfWeb = (href: string | undefined) => {
     const s = String(href || "");
     const m = s.match(/^https:\/\/(?:[^@/]+@)?dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\/([^/?#]+)/)
@@ -1300,7 +1166,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       headRepo: fork ? `${id}~${fork}` : repo,
       files, commits, state: ({ active: "OPEN", completed: "MERGED", abandoned: "CLOSED" } as Record<string, string>)[String(p.status)] || "OPEN", isDraft: !!p.isDraft,
       labels: (p.labels || []).filter((l) => l.active !== false).map((l) => ({ name: l.name })),
-      // vote 0: not voted yet; 10 / 5 approved, -5 waiting for the author, -10 rejected
       ...(Array.isArray(p.reviewers) ? {
         reviewRequests: p.reviewers.filter((x) => !!x && !Number(x.vote)).map((x) => (x?.isContainer && x.displayName) || login(x || undefined)),
         reviewedBy: p.reviewers.filter((x) => !!x && !x.isContainer && !!Number(x.vote) && login(x) !== login(p.createdBy)).map((x) => login(x || undefined)),
@@ -1308,7 +1173,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       mergedAt: p.status === "completed" ? p.closedDate : undefined,
     });
   };
-  // One top-level thread comment; its id is "<thread>:<comment>" so it can be edited later.
   const toComment = (t: number, c: AzComment, n: number) => comment({ id: `${t}:${c.id}`, body: c.content, created_at: c.publishedDate, prNumber: n, userId: c.author?.id, login: login(c.author) });
   const blob = async (repo: string, objectId: string | undefined): Promise<BlobRead> => {
     if (!/^[0-9a-f]{40}$/i.test(String(objectId || ""))) return { text: null, binary: false };
@@ -1316,7 +1180,6 @@ function azure(id: string, f: AuthedConfig): Forge {
     if (buf.length > 1e6 || isBinary(buf)) return { text: "", binary: true };
     return { text: buf.toString("utf8"), binary: false };
   };
-  // Unified diff from change entries: [{ path, originalPath, changeType, objectId, originalObjectId }]
   const build = async (repo: string, entries: AzChange[], max = 300) => {
     const out: string[] = [];
     for (const e of entries.slice(0, max)) {
@@ -1345,7 +1208,6 @@ function azure(id: string, f: AuthedConfig): Forge {
     }
     return out;
   };
-  // A review reads the PR and then its diff; building the diff costs two blob reads per file, so it is kept per head.
   const diffs = new Map<string, Promise<string>>();
   const prDiff = async (repo: string, n: number, it0?: AzIteration | null) => {
     const it = it0 || (await lastIteration(repo, n));
@@ -1353,9 +1215,9 @@ function azure(id: string, f: AuthedConfig): Forge {
     const key = `${repo}#${n}@${it.sourceRefCommit?.commitId || it.id}`;
     if (!diffs.has(key)) {
       diffs.set(key, build(repo, await changes(repo, n, it)));
-      if (diffs.size > 20) diffs.delete(diffs.keys().next().value!); // over 20 entries: the first key exists
+      if (diffs.size > 20) diffs.delete(diffs.keys().next().value!);
     }
-    return diffs.get(key)!.catch((e: unknown) => { diffs.delete(key); throw e; }); // set just above
+    return diffs.get(key)!.catch((e: unknown) => { diffs.delete(key); throw e; });
   };
   const threads = async (repo: string, n: number) => (await api<AzList<AzThread> | null>(`${g(repo)}/pullRequests/${n}/threads`))?.value || [];
   const comments = async (repo: string, n: number) => (await threads(repo, n))
@@ -1370,7 +1232,6 @@ function azure(id: string, f: AuthedConfig): Forge {
     prUrl: (repo, n) => `${web(repo)}/pullrequest/${n}`,
     issueUrl: (repo, n) => { const [org, project] = parts(repo); return `${AZ}/${enc(org)}/${enc(project)}/_workitems/edit/${n}`; },
     repoUrl: web,
-    // refs/pull/<n>/merge is a merge commit, not the head: the source branch, from the fork when there is one
     fetchSource(repo, _n, head) {
       const src = sourceBranch(id, repo, head, (x) => { const s = x.split("/"); return s.length === 3 && s.every((y) => AZ_SEG.test(y)); });
       return { url: web(src.repo), header: f.auth(), ref: src.ref };
@@ -1423,8 +1284,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       const rows = (await api<AzList<AzCommit> | null>(`${g(repo)}/commits?searchCriteria.itemVersion.version=${enc(b)}&searchCriteria.$top=${n}`))?.value || [];
       return rows.map((c) => ({ sha: String(c.commitId || "").slice(0, 7), message: firstLine(c.comment).trim(), author: c.author?.name || "" }));
     },
-    // Code Search on almsearch.dev.azure.com, narrowed to the project and repository. null: the organization has not
-    // installed the Code Search extension (400/404).
     async searchCode(repo, term, limit = 5) {
       if (!f.token) throw new Error(`Configure an access token in Admin / Git providers / ${f.label}`);
       const [org, project, name] = parts(repo);
@@ -1444,7 +1303,6 @@ function azure(id: string, f: AuthedConfig): Forge {
     },
     async compare(repo, from, to) {
       const d = await api<{ changes?: AzChange[] } | null>(`${g(repo)}/diffs/commits?baseVersion=${enc(from)}&baseVersionType=commit&targetVersion=${enc(to)}&targetVersionType=commit&diffCommonCommit=true&$top=1000`);
-      // the diffs endpoint lists items with objectIds; the changes shape matches the iteration one
       return build(repo, (d?.changes || []).map((c) => ({ ...c, item: { ...c.item } })));
     },
     async issue(repo, n) {
@@ -1455,7 +1313,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       const text = String(x["System.Description"] || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
       return { number: w.id, title: x["System.Title"], body: text, state: x["System.State"], url: `${AZ}/${enc(org)}/${enc(project)}/_workitems/edit/${n}`, labels: String(x["System.Tags"] || "").split(";").map((t) => t.trim()).filter(Boolean) };
     },
-    // A pull request status (what branch policies read) when the PR is known, else a commit status.
     async status(repo, sha, s, n) {
       const [genre, ...name] = s.context.split("/");
       const body = { state: STATE.azure[s.state] || "error", description: s.description, targetUrl: s.target_url, context: { genre: name.length ? genre : "codeotter", name: name.join("/") || genre } };
@@ -1466,7 +1323,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       return api(`${g(repo)}/commits/${enc(sha)}/statuses`, { method: "POST", body });
     },
     comments,
-    // closed: an informational thread must not block a "resolve all comments" policy
     comment: (repo, n, body) => api(`${g(repo)}/pullRequests/${n}/threads`, { method: "POST", body: { comments: [{ parentCommentId: 0, content: body, commentType: 1 }], status: "closed" } }),
     editComment(repo, n, cid, body) {
       const [t, c] = String(cid).split(":").map(Number);
@@ -1489,7 +1345,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       return failed;
     },
     multiLineSuggestions: true,
-    // An inline thread whose first comment this token wrote gets the note as a reply and moves from active to fixed.
     async resolveInline(repo, n, ours, note) {
       const self = await me(repo);
       const open = (await threads(repo, n)).flatMap((t) => {
@@ -1504,8 +1359,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       }
       return open.length;
     },
-    // Threads anchored on a file line, oldest comment first. Ids are "<thread>:<comment>", as comments() and the comment
-    // webhook give them; line < 0 is a line on the old side.
     async reviewThreads(repo, n) {
       return (await threads(repo, n)).flatMap((t) => {
         const ctx = t.threadContext;
@@ -1540,13 +1393,11 @@ function azure(id: string, f: AuthedConfig): Forge {
       }
       return out;
     },
-    // Only members can comment on a private project's pull requests; public projects take commands from nobody.
     async trusted(repo) {
       const [org, project] = parts(repo);
       const p = await api<{ visibility?: string } | null>(`${enc(org)}/_apis/projects/${enc(project)}`).catch((e: unknown) => { if ([401, 403, 404].includes(statusOf(e) ?? 0)) return null; throw e; });
       return p?.visibility === "private";
     },
-    // Individual reviewers only, matched by identity id: group (container) reviewers are not expanded.
     async requestedReviewer(repo, n, c) {
       const who = String(c.user?.id || "");
       if (!who) return false;
@@ -1554,8 +1405,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       return (p?.reviewers || []).some((x) => !!x && !x.isContainer && x.id === who);
     },
     react: () => null,
-    // Service hook subscriptions, one per event, recognised by URL and repository. Azure cannot sign a delivery: the
-    // secret travels in a header (X-CodeOtter-Secret) and is compared in constant time.
     async ensureHook(repo, url, secret) {
       const [org] = parts(repo);
       const { repositoryId, projectId } = await ids(repo);
@@ -1579,7 +1428,6 @@ function azure(id: string, f: AuthedConfig): Forge {
       const subs = (await api<AzList<AzSubscription> | null>(`${enc(org)}/_apis/hooks/subscriptions`).catch(() => null))?.value || [];
       for (const s of subs) if (s.consumerInputs?.url === url && s.publisherInputs?.repository === repositoryId && /^[0-9a-f-]{36}$/i.test(String(s.id))) await api(`${enc(org)}/_apis/hooks/subscriptions/${s.id}`, { method: "DELETE" }).catch(() => {});
     },
-    // One push makes the fix commit on the head commit and moves the branch to it (a re-run needs force-push permission).
     stacked: {
       async findFixPr(repo, base, prefix) {
         const rows = (await api<AzList<AzPull> | null>(`${g(repo)}/pullrequests?searchCriteria.status=active&searchCriteria.targetRefName=${enc(`refs/heads/${base}`)}&$top=200`))?.value || [];
@@ -1606,7 +1454,7 @@ function azure(id: string, f: AuthedConfig): Forge {
       editPr: (repo, n, o) => api(`${g(repo)}/pullrequests/${n}`, { method: "PATCH", body: { title: o.title, description: o.body.slice(0, AZURE_MAX_DESCRIPTION) } }),
     },
     secretHeader: "x-codeotter-secret",
-    hookMeta: () => ({ event: "", delivery: "", signature: "" }), // both come from the body
+    hookMeta: () => ({ event: "", delivery: "", signature: "" }),
     hookBody: (x: AzEvent | null | undefined) => ({ event: String(x?.eventType || ""), delivery: String(x?.id || x?.notificationId || "") }),
     route(event: string, x: AzEvent | null | undefined) {
       const res = x?.resource;
@@ -1619,7 +1467,6 @@ function azure(id: string, f: AuthedConfig): Forge {
         const repo = `${id}~${repoOfPayload(p?.repository)}`;
         const thread = Number((String(c?._links?.threads?.href || "").match(/\/threads\/(\d+)/) || [])[1]);
         if (!p?.pullRequestId || !c?.id || !thread || repo === `${id}~` || c.commentType === "system") return null;
-        // a reply (it has a parent): maybe one under CodeOtter's inline comment
         return { repo, comment: toComment(thread, c, p.pullRequestId), ...(Number(c.parentCommentId) > 0 ? { inThread: true } : {}) };
       }
       return null;
@@ -1627,9 +1474,6 @@ function azure(id: string, f: AuthedConfig): Forge {
   };
 }
 
-// =====================================================================================================================
-// GitLab (gitlab.com or self-managed, /api/v4). A personal, group or project access token (Bearer). Projects live under
-// nested groups, so the native part is group[/subgroup...]/project and goes to the API URL-encoded as one :id segment.
 interface GlUser { id?: number; username?: string; name?: string }
 interface GlMr {
   iid: number; title?: string; description?: string; author?: GlUser; updated_at?: string; created_at?: string; web_url?: string;
@@ -1652,7 +1496,6 @@ interface GlHook { id?: number; url?: string }
 interface GlEvent { object_kind?: string; project?: GlProject; user?: GlUser; object_attributes?: GlMr & GlNote & { action?: string }; merge_request?: GlMr }
 const GL_SEG = "[\\w][\\w.-]*";
 const GL_PATH = new RegExp(`^${GL_SEG}(?:/${GL_SEG}){1,19}$`);
-// Webhook payloads date things "2026-11-20 10:00:00 UTC"; the REST API answers ISO 8601.
 const glDate = (s: string | undefined) => String(s || "").replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/, "$1T$2Z");
 const GL_STATE: Record<string, string> = { success: "success", failure: "failed", error: "failed", pending: "running" };
 interface GlBlob { path?: string; filename?: string; startline?: number; data?: string }
@@ -1684,12 +1527,10 @@ function gitlab(id: string, f: AuthedConfig): Forge {
     headRepo: repo, files, commits,
     state: ({ opened: "OPEN", merged: "MERGED", closed: "CLOSED", locked: "OPEN" } as Record<string, string>)[String(m.state)] || "OPEN",
     isDraft: !!(m.draft || m.work_in_progress), labels: (m.labels || []).map(label).filter(Boolean).map((name) => ({ name })),
-    // assigned reviewers; whether each has reviewed needs a call per merge request, so all of them count as pending
     ...(Array.isArray(m.reviewers) ? { reviewRequests: m.reviewers.map((u) => u?.username) } : {}),
     mergedAt: m.merged_at ? glDate(m.merged_at) : undefined,
   });
   const toComment = (c: GlNote, n: number, author?: GlUser) => comment({ id: c.id, body: c.body ?? c.note, created_at: glDate(c.created_at), prNumber: n, userId: c.author?.id ?? author?.id ?? c.author_id, login: c.author?.username || author?.username });
-  // GitLab's per-file diffs (the hunks without headers) -> unified text
   const unified = (diffs: GlDiff[]) => diffs.map((d) => {
     const a = d.old_path || d.new_path || "", b = d.new_path || d.old_path || "";
     const head = [`diff --git a/${a} b/${b}`, ...(d.new_file ? ["new file mode 100644"] : []), ...(d.deleted_file ? ["deleted file mode 100644"] : []), ...(d.renamed_file && a !== b ? [`rename from ${a}`, `rename to ${b}`] : [])];
@@ -1697,7 +1538,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
     if (!body) return head.join("\n");
     return [...head, `--- ${d.new_file ? "/dev/null" : `a/${a}`}`, `+++ ${d.deleted_file ? "/dev/null" : `b/${b}`}`, body].join("\n");
   }).join("\n");
-  // merge_requests/:iid/diffs (GitLab 15.7+), else the older /changes
   const prDiffs = async (repo: string, n: number) => {
     const path = `${p(repo)}/merge_requests/${n}`;
     try { return await list<GlDiff>(`${path}/diffs`, 3000); } catch (e) {
@@ -1708,7 +1548,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
   const notes = async (repo: string, n: number) => (await list<GlNote>(`${p(repo)}/merge_requests/${n}/notes?sort=asc&order_by=created_at`))
     .filter((c) => !c.system);
   const discussions = (repo: string, n: number) => list<GlDiscussion>(`${p(repo)}/merge_requests/${n}/discussions`, 1000);
-  // Developer (30) or higher on the project, directly or through a group.
   const DEVELOPER = 30;
   return {
     id, kind: "gitlab", api, list, normalize,
@@ -1734,9 +1573,7 @@ function gitlab(id: string, f: AuthedConfig): Forge {
       const [m, diffs, commits] = await Promise.all([api<GlMr>(path), prDiffs(repo, n), list<GlCommit>(`${path}/commits`, 500)]);
       if (commits.length && m.sha && !commits.some((c) => c.id === m.sha)) throw new Error("GitLab is updating this merge request after a push. Retry the review shortly.");
       const pr = normalize(m, repo, diffStats(unified(diffs)),
-        // newest first from the server; the incremental engine expects oldest first
         commits.reverse().map((c) => commit(c.id, c.message || c.title, c.author_name, c.committed_date || c.authored_date)));
-      // A fork's content is read from the fork.
       if (m.source_project_id && m.target_project_id && m.source_project_id !== m.target_project_id) {
         const src = await api<GlProject | null>(`projects/${Number(m.source_project_id)}`).catch(() => null);
         if (src?.path_with_namespace && GL_PATH.test(src.path_with_namespace)) pr.headRepo = `${id}~${src.path_with_namespace}`;
@@ -1776,8 +1613,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
     comments: async (repo, n) => (await notes(repo, n)).filter((c) => c.type !== "DiffNote" && c.type !== "DiscussionNote").map((c) => toComment(c, n)),
     comment: (repo, n, body) => api(`${p(repo)}/merge_requests/${n}/notes`, { method: "POST", body: { body } }),
     editComment: (repo, n, cid, body) => api(`${p(repo)}/merge_requests/${n}/notes/${Number(cid)}`, { method: "PUT", body: { body } }),
-    // One discussion per finding, anchored on the new line against the MR's diff refs. A multi-line fix is GitLab's
-    // ```suggestion:-N+0``` (N lines above the anchor). A line GitLab cannot anchor (400) goes to the fallback comment.
     async inline(repo, n, list0) {
       const refs = (await api<GlMr>(`${p(repo)}/merge_requests/${n}`)).diff_refs;
       if (!refs?.base_sha || !refs.head_sha) return list0;
@@ -1798,7 +1633,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
       return failed;
     },
     multiLineSuggestions: true,
-    // Diff discussions CodeOtter opened: resolved when the token may (Developer and up), else answered with the note.
     async resolveInline(repo, n, ours, note) {
       const me = await api<GlUser | null>("user");
       if (!me?.id) return 0;
@@ -1817,7 +1651,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
       }
       return done;
     },
-    // Diff discussions as review threads, oldest note first; a reply goes into the discussion.
     async reviewThreads(repo, n) {
       return (await discussions(repo, n)).filter((d) => GL_DISCUSSION.test(String(d.id)) && d.notes?.[0]?.type === "DiffNote").map((d) => (d.notes || [])
         .filter((c) => !c.system && Number.isSafeInteger(Number(c.id)))
@@ -1834,7 +1667,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
       if (!GL_DISCUSSION.test(String(root.thread || ""))) throw new Error("Invalid discussion id");
       return api(`${p(repo)}/merge_requests/${n}/discussions/${String(root.thread)}/notes`, { method: "POST", body: { body } });
     },
-    // award emoji on a diff note
     async reactions(repo, n, c) {
       if (!Number.isSafeInteger(Number(c.id))) return { up: 0, down: 0 };
       const rows = await orNull(api<{ name?: unknown }[] | null>(`${p(repo)}/merge_requests/${n}/notes/${Number(c.id)}/award_emoji`));
@@ -1871,9 +1703,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
       const hooks = await list<GlHook>(`${p(repo)}/hooks`, 200).catch((): GlHook[] => []);
       for (const h of hooks) if (h?.url === url && Number.isSafeInteger(Number(h.id))) await api(`${p(repo)}/hooks/${Number(h.id)}`, { method: "DELETE" }).catch(() => {});
     },
-    // GitLab sends the hook's secret token as X-Gitlab-Token (compared in constant time). Idempotency-Key (17.4+) stays
-    // the same across retries; X-Gitlab-Event-UUID identifies the event on older servers.
-    // The commits API makes the fix commit from the head commit; `force` moves an existing fix branch there.
     stacked: {
       async fork(repo, n) {
         const m = await api<GlMr>(`${p(repo)}/merge_requests/${n}`);
@@ -1921,9 +1750,6 @@ function gitlab(id: string, f: AuthedConfig): Forge {
   };
 }
 
-// =====================================================================================================================
-// A pull request URL's repository id, given the configured origins (provider id -> origin). For clients that only hold
-// the board's forgeUrls (the TUI); web/src/types.ts carries the same rules.
 export function repoFromUrl(url: string, origins: Record<string, string> = {}): string {
   try {
     const u = new URL(url);
@@ -1938,9 +1764,8 @@ export function repoFromUrl(url: string, origins: Record<string, string> = {}): 
 }
 
 const KINDS: Record<ForgeKind, (id: string, f: AuthedConfig) => Forge> = { gitea, bitbucket, bitbucketdc, azure, gitlab };
-// Each adapter sets f.auth on entry, before anything calls http().
 export const makeForge = (id: string, f: ForgeConfig): Forge => KINDS[f.kind](id, f as AuthedConfig);
-// Shared-secret header check (Azure, GitLab): constant time, never a prefix or empty match.
+/** Constant-time comparison. */
 export function secretMatches(secret: unknown, given: unknown): boolean {
   if (!secret || !given) return false;
   const a = createHmac("sha256", "codeotter").update(String(secret)).digest(), b = createHmac("sha256", "codeotter").update(String(given)).digest();

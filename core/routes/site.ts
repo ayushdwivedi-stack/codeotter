@@ -1,5 +1,4 @@
-// The site: health, model-owner avatars, favicon, link-preview image, the /score page, the built web app (web/dist) with
-// per-page titles and link-preview meta, and the server-rendered fallback when there is no build. Mounted last, at /.
+// Health, link previews and the built web app.
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -22,13 +21,11 @@ const DEFAULT_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 export const site = new Hono<Env>();
 
-// Liveness stays 200 (a PocketBase restart must not restart this container too); storage health is reported alongside.
 site.get("/healthz", async (c) => {
   const storage = PB_URL ? await fetch(`${PB_URL}/api/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false) : existsSync(SCORES);
   return c.json({ ok: true, version: VERSION, storage: { kind: PB_URL ? "pocketbase" : "files", ok: storage } });
 });
 
-// Hugging Face organization or user avatar for a model owner, looked up once and remembered.
 site.get("/api/hf-avatar", async (c) => {
   const owner = (c.req.query("owner") || "").trim();
   let target = HF_AVATARS[owner.toLowerCase()];
@@ -53,7 +50,6 @@ site.get("/favicon.svg", (c) => {
   return c.body(file ? readFileSync(file) : DEFAULT_FAVICON_SVG, 200, { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=86400" });
 });
 
-// Link-preview image: a stored review's title and scores (?pr=), or ?title= and ?sub=.
 site.get("/og.svg", async (c) => {
   const prParam = (c.req.query("pr") || "").trim();
   const cachedPr = validPrUrl(prParam) ? await store.get(prParam).catch(() => null) : null;
@@ -68,12 +64,8 @@ site.get("/og.svg", async (c) => {
   return c.body(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="#0d1117"/><rect x="48" y="48" width="1104" height="534" rx="24" fill="#161b22" stroke="#30363d" stroke-width="2"/>${ogIcon}<text x="180" y="140" fill="#f0f6fc" font-family="Inter,system-ui,sans-serif" font-size="38" font-weight="700">CodeOtter</text><text x="96" y="280" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="46" font-weight="700">${esc(ogTitle)}</text><text x="96" y="355" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="25">${esc(ogSub)}</text><text x="96" y="510" fill="#f59e0b" font-family="Inter,system-ui,sans-serif" font-size="22" font-weight="600">AI Pull Request Review · Blast Radius · Merge Gates</text></svg>`, 200, { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=3600" });
 });
 
-// /score?pr= is the server-rendered score page; /score alone is the web app's route.
 site.get("/score", (c, next) => (c.req.query("pr") ? next() : app(c)), gate("review"), scoreResult);
 
-// Built assets: only paths with a file extension, so "/" and app routes get the page with its meta below.
-// Made on the first such request, and only once web/dist exists (the npm package has none; a clone builds it after this module
-// loads): serveStatic logs an error for a missing root.
 let assets: MiddlewareHandler | null = null;
 const isApi = (c: Context<Env>) => c.req.path.startsWith("/api/");
 site.get("*", (c, next) => {
@@ -84,8 +76,6 @@ site.get("*", (c, next) => {
 
 site.get("*", (c, next) => (isApi(c) ? next() : app(c)));
 
-// The web app's index.html with this page's title, description, canonical URL and link-preview tags; without a build,
-// the server-rendered home page.
 async function app(c: Context<Env>) {
   if (!existsSync(DIST)) return c.html(await renderHome());
   const url = new URL(c.req.url);

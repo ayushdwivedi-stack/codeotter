@@ -1,10 +1,4 @@
-// Learned rules. Signal on CodeOtter's own inline comments (thumbs up / down where the server has a reactions API,
-// replies the language model read as pushback, fixed by a later push, dismissed on the review page, still open when the
-// pull request closed); candidate team learnings the language model drafts from recurring pushback on similar findings
-// (stored as suggested, accepted or rejected on Repository settings, switched on by themselves only with the repository's
-// auto-promotion on and enough pushback); and rule health: a learning whose findings are rarely fixed switches off unless
-// locked. Collected lazily through the PR queue (re-review, close), never by a poll of its own. Per repository, in the
-// setting `learned:<repo>`.
+// Learned rules: feedback signals, suggestions and rule health.
 import { createHash } from "node:crypto";
 import { store } from "./store.ts";
 import { forgeOf, isForgeRepo } from "./git.ts";
@@ -18,22 +12,19 @@ import type { ReviewSettings } from "./context.ts";
 import type { Finding } from "./engines.ts";
 
 export type Outcome = "open" | "fixed" | "dismissed" | "ignored";
-// One finding CodeOtter raised on one pull request. `pushback`: a reply the model read as "intentional / false positive",
-// or "@codeotter remember". `used`: the rule it went into (or "none": the model found no pattern), so it is drafted once.
 export interface Signal {
   id: string; pr: string; file: string; title: string; detail: string; rule?: string;
   up: number; down: number; replies: string[]; pushback: boolean; outcome: Outcome; counted?: boolean; used?: string; at: string;
 }
 export type RuleStatus = "active" | "off" | "suggested" | "rejected";
-// Health of one learning, keyed by ruleId(text). `evidence`: titles of the findings a model-drafted rule came from.
 export interface RuleHealth {
   text: string; status: RuleStatus; locked?: boolean; source: "team" | "model";
   fixed: number; ignored: number; dismissed: number; up: number; down: number; evidence: string[]; support: number; at: string; changedAt?: string;
 }
 export interface LearnedState { signals: Signal[]; rules: Record<string, RuleHealth>; error?: string }
 
-const MAX_SIGNALS = 80; // the newest; a setting value is capped at 100 kB
-const SUGGEST_AFTER = 2; // similar findings pushed back on before the model is asked for a rule
+const MAX_SIGNALS = 80;
+const SUGGEST_AFTER = 2;
 const DRAFTS_PER_RUN = 2;
 const key = (repo: string) => `learned:${repo}` as const;
 const now = () => new Date().toISOString();
@@ -41,7 +32,6 @@ const clip = (x: unknown, n: number) => String(x ?? "").replace(/<!--[\s\S]*?(--
 export const signalId = (pr: string, file: string, title: string) => createHash("sha256").update(`${pr}\n${file}\n${title}`).digest("hex").slice(0, 16);
 export const isNegative = (s: Signal) => s.pushback || s.down > s.up || s.outcome === "dismissed";
 
-// Writers run one at a time: a collection, a reply and a row action all read, change and write the same value.
 let chain: Promise<unknown> = Promise.resolve();
 const serial = <T>(fn: () => Promise<T>): Promise<T> => { const run = chain.then(fn, fn); chain = run.catch(() => {}); return run; };
 
@@ -55,23 +45,18 @@ async function saveLearned(repo: string, st: LearnedState) {
 }
 const newRule = (text: string, source: RuleHealth["source"], status: RuleStatus): RuleHealth =>
   ({ text, status, source, fixed: 0, ignored: 0, dismissed: 0, up: 0, down: 0, evidence: [], support: 0, at: now() });
-// The health record of an active learning, made on first use.
 const ruleOf = (st: LearnedState, learnings: string[], id: string): RuleHealth | null => {
   if (st.rules[id]) return st.rules[id];
   const text = learnings.find((l) => ruleId(l) === id);
   return text ? (st.rules[id] = newRule(text, "team", "active")) : null;
 };
 
-// <learned-anchor>
-// The finding an inline comment root names: its marker carries the file, its bold heading the title (review.ts inlineAnchor).
 export function anchorOf(body: string): { file: string; title: string } | null {
   const m = /<!-- codeotter:suggestion:(.+?):\d+ -->/.exec(body);
   const t = /— \*\*(.+?)\*\* \(`/.exec(body);
   return m && t ? { file: m[1], title: t[1] } : null;
 }
-// </learned-anchor>
 
-// A reply under one of CodeOtter's inline comments that the model read as pushback (pr-tools.ts answerThread).
 export function noteReply(repo: string, prUrl: string, rootBody: string): Promise<void> {
   const a = anchorOf(rootBody);
   if (!a) return Promise.resolve();
@@ -85,8 +70,6 @@ export function noteReply(repo: string, prUrl: string, rootBody: string): Promis
   });
 }
 
-// One queued job (queue.ts): the stored review of `prUrl`, its inline threads, their reactions and replies. `final`: the
-// pull request closed, so a finding still open counts as ignored. Then rule health and candidates (evolve).
 export async function collectFeedback(repo: string, prUrl: string, final = false): Promise<number> {
   const rec = await store.get(prUrl);
   if (!rec?.review || repoOf(rec.pr) !== repo) return 0;
@@ -95,10 +78,8 @@ export async function collectFeedback(repo: string, prUrl: string, final = false
   const forge = isForgeRepo(repo) ? forgeOf(repo) : null;
   const ours = new Map<string, { t: ThreadComment[]; reactions: Reactions | null }>();
   for (const t of threads.slice(0, 60)) {
-    // ours by its marker, not its author: the GitHub App posts as a bot
     const a = t[0] ? anchorOf(t[0].body) : null;
     if (!a) continue;
-    // GitHub lists reactions with the comment; Gitea/Forgejo and GitLab are asked per comment; elsewhere there are none
     const reactions = t[0].reactions ?? (forge?.reactions ? await forge.reactions(repo, n, t[0]).catch(() => null) : null);
     ours.set(signalId(prUrl, a.file, a.title), { t, reactions });
   }
@@ -128,7 +109,6 @@ export async function collectFeedback(repo: string, prUrl: string, final = false
       if (thread) s.replies = thread.t.slice(1).filter((c) => !c.bot && !c.body.includes("<!-- codeotter:")).map((c) => clip(c.body, 240)).filter(Boolean).slice(-2);
       if (s.outcome === "open") s.outcome = o === "open" ? (final ? "ignored" : "open") : o;
       if (s.outcome !== "open" && !s.counted && rule) { rule[s.outcome]++; s.counted = true; }
-      // only pushback needs the text: it goes to the model when a rule is drafted
       s.detail = isNegative(s) ? clip(String(f.detail || "").split("\n\n@@")[0], 240) : "";
       seen++;
     }
@@ -138,16 +118,12 @@ export async function collectFeedback(repo: string, prUrl: string, final = false
   });
 }
 
-// <rule-health>
-// Whether a learning switches off: enough findings tied to it closed (fixed, dismissed or ignored) and too few fixed.
 export function shouldSwitchOff(r: RuleHealth, rc: Pick<ReviewSettings, "ruleMinSamples" | "ruleMinFixRate">): boolean {
   const samples = r.fixed + r.ignored + r.dismissed;
   return r.status === "active" && !r.locked && rc.ruleMinFixRate > 0 && samples >= rc.ruleMinSamples && (r.fixed / samples) * 100 < rc.ruleMinFixRate;
 }
-// </rule-health>
 const WORD = /[\p{L}\p{N}_]{3,}/gu;
 const words = (s: string) => new Set((s.toLowerCase().match(WORD) || []).filter((w) => !["the", "and", "for", "with", "not", "this", "that", "from"].includes(w)));
-// Similar findings: half or more of the title words shared. Grouping only; the rule text always comes from the model.
 export function similar(a: string, b: string): boolean {
   const x = words(a), y = words(b);
   if (!x.size || !y.size) return false;
@@ -155,12 +131,11 @@ export function similar(a: string, b: string): boolean {
   return shared / (x.size + y.size - shared) >= 0.5;
 }
 
-// Rule health, then candidates from unused pushback, then (auto-promotion on) suggested rules with enough support.
 async function evolve(repo: string, st: LearnedState, rc: ReviewSettings, learnings0: string[]) {
   let learnings = [...learnings0];
   const org = orgOfRepo(repo);
   for (const [id, r] of Object.entries(st.rules)) {
-    if (r.status === "active" && !learnings.some((l) => ruleId(l) === id)) continue; // removed by hand: nothing to switch
+    if (r.status === "active" && !learnings.some((l) => ruleId(l) === id)) continue;
     if (!shouldSwitchOff(r, rc)) continue;
     r.status = "off";
     r.changedAt = now();
@@ -171,7 +146,6 @@ async function evolve(repo: string, st: LearnedState, rc: ReviewSettings, learni
   let drafts = 0;
   for (const s of st.signals) {
     if (s.used || !isNegative(s)) continue;
-    // pushback like a model-drafted rule's evidence goes to that rule (suggested: more support; rejected: absorbed)
     const hit = Object.entries(st.rules).find(([, r]) => r.source === "model" && r.evidence.some((e) => similar(e, s.title)));
     if (hit) {
       s.used = hit[0];
@@ -186,7 +160,7 @@ async function evolve(repo: string, st: LearnedState, rc: ReviewSettings, learni
     try {
       text = await draftRule(repo, group);
     } catch (e) {
-      st.error = clip((e as Error).message, 300); // nothing is suggested; the same pushback is tried again next time
+      st.error = clip((e as Error).message, 300);
       continue;
     }
     delete st.error;
@@ -206,9 +180,6 @@ async function evolve(repo: string, st: LearnedState, rc: ReviewSettings, learni
   }
 }
 
-// <draft-rule>
-// The language model writes the rule from the findings and what reviewers said; "" when it sees no shared pattern.
-// A failure throws: no rule text is ever made up here.
 export async function draftRule(repo: string, group: Signal[]): Promise<string> {
   const c = await llmConfig();
   if (!c.model) throw new Error("Learned rules need a language model: open Admin / Model provider");
@@ -230,11 +201,7 @@ export async function draftRule(repo: string, group: Signal[]): Promise<string> 
   if (typeof rule !== "string") throw new Error(`${c.provider}/${c.model} returned no rule`);
   return clip(rule, 300).replace(/`/g, "'");
 }
-// </draft-rule>
 
-// <rule-table>
-// Repository settings → Learnings: every active learning, then switched-off and suggested rules. Status is one badge:
-// active, off, locked (active and pinned) or suggested.
 export type RuleRow = { id: string; text: string; status: "active" | "off" | "locked" | "suggested"; source: RuleHealth["source"]; fixed: number; ignored: number; dismissed: number; up: number; down: number; support: number };
 export function ruleRows(learnings: string[], st: LearnedState): RuleRow[] {
   const row = (id: string, text: string, r: RuleHealth | undefined, status: RuleRow["status"]): RuleRow =>
@@ -244,14 +211,11 @@ export function ruleRows(learnings: string[], st: LearnedState): RuleRow[] {
   const rest = Object.entries(st.rules).filter(([id, r]) => !ids.has(id) && (r.status === "off" || r.status === "suggested")).map(([id, r]) => row(id, r.text, r, r.status === "off" ? "off" : "suggested"));
   return [...active, ...rest];
 }
-// </rule-table>
 export async function repoRules(repo: string): Promise<{ rows: RuleRow[]; error: string }> {
   const [learnings, st] = await Promise.all([getRepoLearnings(repo), loadLearned(repo)]);
   return { rows: ruleRows(learnings, st), error: st.error || "" };
 }
 export type RuleAction = "accept" | "remove" | "lock" | "switch";
-// A row action on Repository settings (admins and owners). accept: a suggestion goes live; remove: rejects a suggestion,
-// or drops a learning; lock: pins an active learning on (or unpins it); switch: turns a learning off, or back on.
 export function ruleAction(repo: string, id: string, action: RuleAction): Promise<string> {
   return serial(async () => {
     const [st, learnings] = await Promise.all([loadLearned(repo), getRepoLearnings(repo)]);
@@ -273,7 +237,6 @@ export function ruleAction(repo: string, id: string, action: RuleAction): Promis
     } else {
       if (row.status === "suggested") throw new Error("Accept a suggested rule first");
       if (row.status === "locked") throw new Error("Unlock the rule first");
-      // switched back on by hand: its counts start over, so the same history does not switch it off again
       if (live) { r.status = "off"; next = learnings.filter((l) => ruleId(l) !== id); message = "Rule switched off."; }
       else { Object.assign(r, { status: "active", fixed: 0, ignored: 0, dismissed: 0 }); next = [...learnings, r.text]; message = "Rule switched on."; }
     }

@@ -1,5 +1,4 @@
-// OAuth identities need not expose a verified email (e.g. Forgejo OIDC).
-// PocketBase links them by provider + subject. Never invent or trust an unverified email.
+// Allows OAuth accounts without an email.
 migrate(
   (app) => {
     const c = app.findCollectionByNameOrId("users");

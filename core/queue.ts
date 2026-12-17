@@ -1,4 +1,4 @@
-// The single pull request queue, catch-up poll, webhooks, the local forwarder and forge hooks.
+// The pull request queue, polls, webhooks and forge hooks.
 import { spawn } from "node:child_process";
 import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
 import { secretMatches } from "./forges.ts";
@@ -19,9 +19,7 @@ import type { HookHeaders } from "./forges.ts";
 import type { WebhookDelivery } from "./store.ts";
 import type { PrComment } from "./pr-tools.ts";
 
-// A pull request as the queue sees it: openPrs() rows, a forge adapter's normalized PR, or normalizeGitHubPr().
 export interface QueuedPr { url: string; number?: number; headRefOid: string; isDraft?: boolean; labels?: ({ name?: string } | null)[]; title?: string; author?: { login?: string }; baseRefName?: string }
-// The parts of a GitHub webhook payload routeWebhook() reads. Untrusted: every field is checked before use.
 interface GitHubPullPayload {
   number: number; title?: string; body?: string; html_url: string; user?: { login?: string }; updated_at?: string;
   base?: { ref?: string }; head?: { ref?: string; sha?: string }; additions?: number; deletions?: number; changed_files?: number;
@@ -33,10 +31,7 @@ export type WebhookReply = { status: 202 | 400 | 401 | 404 | 503; body: { ok: tr
 interface Forwarder { proc: ChildProcess | null; state: string; error: string; restarts: number }
 
 // <pr-events>
-// One queue for every trigger. The catch-up poll, the webhooks and the local forwarder all call enqueuePr(); work is keyed by
-// PR URL, de-duplicated by head SHA, reviews run one at a time outside the poll, and a failed review is retried (three
-// tries, ten minutes apart) with its error kept, instead of hammering the model every poll.
-const PR_QUEUE = new Map<string, { repo: string; p: QueuedPr }>(); // url -> { repo, p }
+const PR_QUEUE = new Map<string, { repo: string; p: QueuedPr }>();
 let prDraining = false;
 const MAX_REVIEW_TRIES = 3;
 const RETRY_AFTER = 10 * 60e3;
@@ -46,8 +41,6 @@ function enqueuePr(repo: string, p: QueuedPr | null | undefined) {
   drainPrQueue();
   return true;
 }
-// Replies under CodeOtter's inline comments share the queue: keyed by PR and comment (empty: scan the PR's threads),
-// run before the next review because each is one model call.
 const REPLY_QUEUE = new Map<string, { repo: string; number: number; commentId: string }>();
 function enqueueReplies(repo: string, number: number, commentId = "") {
   if (!Number.isSafeInteger(number) || number < 1) return false;
@@ -55,8 +48,6 @@ function enqueueReplies(repo: string, number: number, commentId = "") {
   drainPrQueue();
   return true;
 }
-// Learned rules (learned.ts) read a reviewed PR's inline threads lazily: after a re-review and when the PR closes
-// (`final`: findings still open count as ignored). One job per PR; a close replaces a pending re-review job.
 const FEEDBACK_QUEUE = new Map<string, { repo: string; final: boolean }>();
 function enqueueFeedback(repo: string, url: string, final = false) {
   if (!url) return false;
@@ -70,20 +61,19 @@ async function drainPrQueue() {
   try {
     while (PR_QUEUE.size || REPLY_QUEUE.size || FEEDBACK_QUEUE.size) {
       if (REPLY_QUEUE.size) {
-        const [key, { repo, number, commentId }] = REPLY_QUEUE.entries().next().value!; // the map is not empty
+        const [key, { repo, number, commentId }] = REPLY_QUEUE.entries().next().value!;
         REPLY_QUEUE.delete(key);
         await answerReplies(repo, number, commentId).catch((e: Error) => console.warn(`[replies] ${repo}#${number}: ${e.message}`));
         continue;
       }
       if (FEEDBACK_QUEUE.size) {
-        const [url, { repo, final }] = FEEDBACK_QUEUE.entries().next().value!; // the map is not empty
+        const [url, { repo, final }] = FEEDBACK_QUEUE.entries().next().value!;
         FEEDBACK_QUEUE.delete(url);
         await withActor(AUTO, () => collectFeedback(repo, url, final)).catch((e: Error) => console.warn(`[learned] ${url}: ${e.message}`));
         continue;
       }
-      const [url, { repo, p }] = PR_QUEUE.entries().next().value!; // the map is not empty
+      const [url, { repo, p }] = PR_QUEUE.entries().next().value!;
       PR_QUEUE.delete(url);
-      // queued work is the automation's, whichever request happened to start the drain
       await withActor(AUTO, () => handlePr(repo, p)).catch((e: Error) => console.warn(`[pr-events] ${url}: ${e.message}`));
     }
   } finally {
@@ -95,7 +85,6 @@ async function handlePr(repo: string, p: QueuedPr) {
   const done = (await store.getSetting("triageResults")) || {};
   if (tc.auto && done[p.url]?.headSha !== p.headRefOid) await triagePr(p.url, repo).catch((e: Error) => console.warn(`[triage] ${p.url}: ${e.message}`));
   if (!rc.auto) return;
-  // skip rules: Repository settings, overridden by .codeotter.json on the base branch (repo-rules.ts)
   if (skipReason(p, await effectiveRules(repo, { ...rc, rulesSource: "base" }, p))) return;
   const reviewed = (await store.getSetting("autoReviewed")) || {};
   if (reviewed[p.url] === p.headRefOid) return;
@@ -104,9 +93,7 @@ async function handlePr(repo: string, p: QueuedPr) {
   if (f && f.sha === p.headRefOid && (f.tries >= MAX_REVIEW_TRIES || Date.now() - f.at < RETRY_AFTER)) return;
   try {
     await syncPrComments(await score(p.url, true, repo), repo, { postScores: true, postReview: true });
-    // a re-review: reactions, replies and fixes on the earlier inline comments
     if (reviewed[p.url]) enqueueFeedback(repo, p.url);
-    // recorded on success only: a failed review (model down, rate limit) is retried, see above
     reviewed[p.url] = p.headRefOid;
     delete failed[p.url];
   } catch (e) {
@@ -115,8 +102,6 @@ async function handlePr(repo: string, p: QueuedPr) {
   }
   await Promise.all([store.setSetting("autoReviewed", reviewed), store.setSetting("autoReviewFailed", failed)]);
 }
-// Catch-up poll: every two minutes for a forge without a recent webhook delivery, every fifteen minutes once it has one.
-// It lists open pull requests and enqueues them; it never reviews inline, so a long review cannot delay another repository.
 export const CATCH_UP_EVERY = 15 * 60e3;
 export const lastCatchUp: Record<string, number> = {};
 const pollDue = (src: string) => !webhookHealthy(src) || Date.now() - (lastCatchUp[src] || 0) >= CATCH_UP_EVERY;
@@ -138,7 +123,6 @@ if (IS_SERVER) setInterval(async () => {
       if (!tc.auto && !configs.get(repo)!.auto) continue;
       if (!pollDue(src)) { listedAll = false; continue; }
       due.add(src);
-      // One unreachable forge or repository must not stop the others from being triaged and reviewed.
       let prs;
       try {
         prs = await openPrs(repo, { strict: true });
@@ -153,14 +137,11 @@ if (IS_SERVER) setInterval(async () => {
       }
     }
     for (const src of due) lastCatchUp[src] = Date.now();
-    // Closed PRs leave the records; unpruned they grow until the settings row hits its size limit and every save fails.
-    // Only repositories listed this round can prove a PR closed; a repository skipped here keeps its entries.
     if (listedAll && anyAuto) {
       const skipped = new Set(all.filter((r) => !tc.auto && !configs.get(r)!.auto));
       for (const key of ["autoReviewed", "autoReviewFailed"] as const) {
         const rec = (await store.getSetting(key)) || {};
         const stale = Object.keys(rec).filter((u) => !open.has(u) && !PR_QUEUE.has(u) && !skipped.has(repoOf({ url: u })));
-        // closed since the last round: its findings' last signal (forges without a close webhook)
         if (key === "autoReviewed") for (const u of stale) enqueueFeedback(repoOf({ url: u }), u, true);
         if (stale.length) { for (const u of stale) delete rec[u]; await store.setSetting(key, rec); }
       }
@@ -174,11 +155,7 @@ if (IS_SERVER) setInterval(async () => {
 // </pr-events>
 
 // <webhooks>
-// GitHub App and git server webhooks land on POST /webhooks/<source>. The raw body is HMAC-SHA256 checked against the
-// stored secret (Azure DevOps cannot sign: its deliveries carry the secret in a header, compared in constant time),
-// deliveries are de-duplicated by id, the response goes out before any work starts, and the work goes through the same
-// queue as the poll. Nothing here trusts the payload beyond the repository name and PR number; score() re-reads the PR.
-const WEBHOOK_LAST: Record<string, WebhookDelivery> = {}; // source -> { at, event, delivery }
+const WEBHOOK_LAST: Record<string, WebhookDelivery> = {};
 const SEEN_DELIVERIES = new Set<string>();
 export const HANDLED_COMMENTS = new Set<string>();
 export const remember = (set: Set<string>, key: string, max = 5000) => {
@@ -215,7 +192,6 @@ function noteDelivery(src: string, event: string, delivery: string) {
   webhookStatusWritten = Date.now();
   store.setSetting("webhookStatus", WEBHOOK_LAST).catch(() => {});
 }
-// GitHub's pull_request payload in the shape openPrs() returns, so the queue sees one kind of object.
 const normalizeGitHubPr = (pr: GitHubPullPayload) => ({
   number: pr.number, title: pr.title || "", body: pr.body || "", url: pr.html_url,
   author: { login: pr.user?.login || "unknown" }, updatedAt: pr.updated_at,
@@ -224,8 +200,7 @@ const normalizeGitHubPr = (pr: GitHubPullPayload) => ({
   isDraft: !!pr.draft, labels: (pr.labels || []).map((l) => ({ name: l?.name || String(l) })),
 });
 const PR_EVENT_ACTIONS = ["opened", "synchronize", "synchronized", "reopened", "ready_for_review"];
-// One delivery: `h` is the request headers (lower-case names), `body` the raw bytes the signature covers. Returns the reply;
-// accepted work starts before it is sent and never delays it.
+/** `body` is the raw bytes the signature covers. */
 export async function handleWebhook(src: string, h: HookHeaders, body: Buffer): Promise<WebhookReply> {
   const reply = (status: WebhookReply["status"], o: WebhookReply["body"]): WebhookReply => ({ status, body: o });
   if (src !== "github" && !FORGES[src]?.url) return reply(404, { error: `${FORGES[src]?.label || src} is not configured` });
@@ -250,19 +225,17 @@ export async function handleWebhook(src: string, h: HookHeaders, body: Buffer): 
 async function routeWebhook(src: string, event: string, x: GitHubPayload | null) {
   if (event === "ping") return;
   if (event === "installation" || event === "installation_repositories") { forgetGithubRepos(); return; }
-  // Bitbucket, Azure DevOps and GitLab payloads have their own shapes; their adapter turns them into a PR or a comment.
   const routed = FORGE_API[src]?.route?.(event, x);
   if (FORGE_API[src]?.route) {
     if (!routed || !REPO_RE.test(routed.repo) || !(await repos()).includes(routed.repo)) return;
     if (routed.pr) return enqueuePr(routed.repo, routed.pr);
-    // a comment in an inline review conversation that is not a command: maybe a reply under one of CodeOtter's comments
     if (routed.comment && routed.inThread && !parseCommand(routed.comment.body) && (await reviewConfig(routed.repo)).commands) return void enqueueReplies(routed.repo, routed.comment.prNumber, String(routed.comment.id));
     return routed.comment && handleComment(routed.repo, routed.comment);
   }
   const full = String(x?.repository?.full_name || "");
   if (!REPO_RE.test(full)) return;
   const repo = src === "github" ? full : `${src}~${full}`;
-  if (!(await repos()).includes(repo)) return; // not onboarded here
+  if (!(await repos()).includes(repo)) return;
   if (event === "pull_request") {
     if (x?.action === "closed" && typeof x.pull_request?.html_url === "string") return void enqueueFeedback(repo, src === "github" ? x.pull_request.html_url : normalizeForgePr(x.pull_request, repo).url, true);
     if (!x?.pull_request || !PR_EVENT_ACTIONS.includes(x.action || "")) return;
@@ -272,11 +245,9 @@ async function routeWebhook(src: string, event: string, x: GitHubPayload | null)
   if (event === "issue_comment" || event === "pull_request_comment") {
     const c = x?.comment;
     if (x?.action !== "created" || !c || !(x.issue?.pull_request || x.is_pull)) return;
-    // Forgejo/Gitea may deliver a review-thread reply as a PR comment: scan that PR's threads
     if (src !== "github" && !parseCommand(c.body) && (await reviewConfig(repo)).commands) return void enqueueReplies(repo, Number(x.issue?.number));
     return handleComment(repo, c);
   }
-  // A reply in an inline review thread. GitHub names the comment; Forgejo/Gitea review events do not, so the PR is scanned.
   if (event === "pull_request_review_comment" || (src !== "github" && event.startsWith("pull_request_review"))) {
     if (!(await reviewConfig(repo)).commands) return;
     if (src !== "github") return void enqueueReplies(repo, Number(x?.pull_request?.number || x?.number));
@@ -285,24 +256,19 @@ async function routeWebhook(src: string, event: string, x: GitHubPayload | null)
     enqueueReplies(repo, Number(x.pull_request?.number), String(c.id ?? ""));
   }
 }
-// A comment command from a webhook: once per comment, only when commands are on and the commenter may write.
 async function handleComment(repo: string, c: PrComment) {
   const command = parseCommand(c.body);
   if (!command || !commentPrNumber(c) || !commandEnabled(command.cmd, await reviewConfig(repo))) return;
   if (!remember(HANDLED_COMMENTS, `${repo}#${c.id}`)) return;
-  // move the command poll's bookmark past this comment so it is not listed again
   const seen = (await store.getSetting("commandsSeen")) || {};
   const at = Date.parse(c.created_at || "");
   if (at && !(Date.parse(seen[repo] || "") >= at)) {
     seen[repo] = new Date(at).toISOString();
     await store.setSetting("commandsSeen", seen);
   }
-  // /override is authorised when it runs (requested reviewers, never the author)
   if (command.cmd !== "override" && !(await commenterTrusted(repo, c).catch(() => false))) return;
   await runCommand(repo, c, command);
 }
-// GitHub does not retry a failed delivery on its own. After a restart, the pull_request deliveries that failed while this
-// process was down are asked for again; comments are covered by the command poll's own "since" bookmark.
 export async function redeliverGitHubFailures() {
   const app = await store.getSetting("githubApp");
   if (!app?.id || !app?.pem || !app?.webhookSecret) return;
@@ -322,10 +288,7 @@ export async function redeliverGitHubFailures() {
 // </webhooks>
 
 // <forwarder>
-// Local development: `gh webhook forward` (extension cli/gh-webhook) streams a repository's webhooks to this process, so a
-// laptop without a public URL still gets pull_request, issue_comment and pull_request_review_comment events. These are repository webhooks signed with
-// our own secret; GitHub calls the feature dev-only and allows one forwarder per repository. Admin / Git providers / GitHub.
-const FORWARDERS = new Map<string, Forwarder>(); // repo -> { proc, state, error, restarts }
+const FORWARDERS = new Map<string, Forwarder>();
 export async function syncForwarders() {
   const want = (await store.getSetting("webhookForward")) && IS_SERVER ? (await repos()).filter((r) => !isForgeRepo(r)) : [];
   for (const [repo, f] of FORWARDERS) if (!want.includes(repo)) { FORWARDERS.delete(repo); f.proc?.kill(); }
@@ -358,8 +321,6 @@ function startForwarder(repo: string, secret: string) {
   };
   run();
 }
-// The secret the CodeOtter GitHub Action signs with (repository secret CODEOTTER_SECRET). The Action posts the workflow's
-// own pull_request / issue_comment payload to /webhooks/github, so it takes the same path as an App delivery.
 export async function actionSecret() {
   const app = (await store.getSetting("githubApp")) || {};
   if (app.actionSecret) return app.actionSecret;
@@ -371,8 +332,6 @@ export const forwarderStatus = () => [...FORWARDERS].map(([repo, f]) => `${repo}
 // </forwarder>
 
 // <forge-hooks>
-// Git servers have no app installs: a repository webhook (Azure DevOps: service hook subscriptions) is registered when a
-// repository is onboarded and removed when it leaves. One secret per forge, generated once; the hook is recognised by its URL so it is never duplicated.
 async function forgeHookSecret(src: string) {
   const cur = await store.getSetting(`${src}Webhook`);
   if (cur?.secret) return cur.secret;
@@ -382,7 +341,6 @@ async function forgeHookSecret(src: string) {
 }
 const ensureForgeHook = async (repo: string) => forgeOf(repo).ensureHook(repo, webhookUrl(forgeId(repo)), await forgeHookSecret(forgeId(repo)));
 const removeForgeHook = (repo: string) => forgeOf(repo).removeHook(repo, webhookUrl(forgeId(repo))).catch(() => {});
-// Called after the onboarded list changes: registers forge hooks for newcomers, drops them for leavers, re-syncs forwarders.
 export async function reposChanged(before: string[], after: string[]) {
   for (const repo of after.filter((r) => isForgeRepo(r) && !before.includes(r))) await ensureForgeHook(repo).catch((e: Error) => console.warn(`[webhook ${forgeId(repo)}] ${nativeRepo(repo)}: ${e.message}`));
   for (const repo of before.filter((r) => isForgeRepo(r) && !after.includes(r))) await removeForgeHook(repo).catch(() => {});

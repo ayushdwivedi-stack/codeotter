@@ -1,5 +1,4 @@
-// The harness adapter: Pi (pi-ai for model calls, pi-agent-core for the review loop in agent.ts) on CodeOtter's providers,
-// limits and errors. Every model request leaves through guardedFetch(); nothing else builds a provider request.
+// Pi on CodeOtter's providers, limits and errors.
 import { createAssistantMessageEventStream, normalizeContext, parseJsonWithRepair } from "@earendil-works/pi-ai";
 import type { Api, AssistantMessage, AssistantMessageEventStream, ClassifierContext, ClassifierModel, Model, SimpleStreamOptions, ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
@@ -11,28 +10,21 @@ import { refusesTemperature } from "./sampling.ts";
 import { guardedFetch } from "./outbound.ts";
 import type { LlmConfig, S1Answers, S1Config, S1Questions, S1State } from "./models.ts";
 
-// Requests name CodeOtter, not Pi, and carry no attribution headers. Without a key no Authorization header goes out.
 const headersFor = (apiKey: string): Record<string, string | null> => ({ "user-agent": "codeotter", ...(apiKey ? {} : { authorization: null }) });
 const NO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-// A server that does not answer makes fetch reject with the bare "fetch failed"; the reason is on its cause (on a dual-stack host only in
-// cause.errors). Name the address, the reason and the next step. Anything else (timeout, abort, URL error) passes through unchanged.
-// The new error has no cause: the web reply would append it, "(fetch failed)", to the text.
 function unreachable(e: unknown, label: string, base: string, provider: string): unknown {
   if (!(e instanceof Error) || e.message !== "fetch failed") return e;
   const cause = (typeof e.cause === "object" && e.cause ? e.cause : {}) as { code?: unknown; message?: unknown; errors?: unknown };
   const nested = Array.isArray(cause.errors) ? (cause.errors as { code?: unknown }[]).find((x) => typeof x?.code === "string" && x.code) : undefined;
   const code = typeof cause.code === "string" && cause.code ? cause.code : typeof nested?.code === "string" ? nested.code : "";
-  // undici's own errors, except its connect timeout, mean the server was reached (no answer in time, or it closed the connection): keep fetch's error.
   if (code.startsWith("UND_ERR_") && code !== "UND_ERR_CONNECT_TIMEOUT") return e;
   const why = code === "ECONNREFUSED" ? "connection refused" : code === "ENOTFOUND" || code === "EAI_AGAIN" ? "host not found" : code || (typeof cause.message === "string" && cause.message) || "no response";
   const next = provider === "ollama" ? `Is Ollama running? Start it with "ollama serve", or check the address.` : /localhost|127\.0\.0\.1/.test(base) ? "Start the model server, or check the base URL." : "Check the base URL and the network connection.";
   return new Error(`Cannot connect to ${label} at ${base}: ${why}. ${next}`);
 }
 
-// Some OpenAI-compatible proxies ignore `stream` and answer one JSON body: hand Pi the same answer as a stream.
-// A 200 that holds {error} or no choices becomes an error that shows it.
 async function asEventStream(res: Response): Promise<Response> {
   if (/event-stream/i.test(res.headers.get("content-type") || "")) return res;
   const raw = await res.text();
@@ -52,8 +44,6 @@ async function asEventStream(res: Response): Promise<Response> {
   return reply(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
 }
 
-// One request's fetch: the service's limits, a time limit that also covers the streamed body, and the error a person
-// should read. Pi and the provider SDKs rephrase what fetch throws, so the original is kept for failure().
 interface Wire { fetch: typeof fetch; failure: () => unknown }
 function wire(key: string, label: string, errorLabel: string, base: string, provider: string, timeoutMs: number, convert: (res: Response) => Promise<Response>, retryBody: (status: number, reply: string, body: string) => string = () => ""): Wire {
   let failure: unknown;
@@ -85,33 +75,25 @@ function wire(key: string, label: string, errorLabel: string, base: string, prov
 }
 const asError = (e: unknown, fallback: string): Error => (e instanceof Error ? e : new Error(String(e || fallback)));
 
-// Refuses a configuration that cannot answer, in the words the settings pages use.
 export function assertModel(c: LlmConfig): void {
   if (!c.model) throw new Error("No model configured: open Settings");
   if (c.local && !c.enabled) throw new Error(`${c.local.label} is not downloaded: open Settings / Local models`);
   if (!c.local && !c.apiKey && !PROVIDERS[c.provider]?.noKey && !/localhost|127\.0\.0\.1/.test(c.baseUrl)) throw new Error(`No API key for ${PROVIDERS[c.provider]?.label || c.provider}: open Settings`);
 }
 const isLocalServer = (c: LlmConfig) => !!c.local || /localhost|127\.0\.0\.1/.test(c.baseUrl);
-// Claude 4 and later ids. Claude 3.x ids put the version first (claude-3-5-sonnet) and do not match.
 const CLAUDE_4_PLUS = /(^|\/)claude-(opus|sonnet|haiku|fable)-\d/;
 const OUTPUT_TOKENS = 16000;
-const LOCAL_OUTPUT_TOKENS = 3000; // a small model that repeats itself would otherwise write until its context is full
+const LOCAL_OUTPUT_TOKENS = 3000;
 
-// The request body as this provider takes it. Pi fills in what its own catalog would; CodeOtter's models are whatever an
-// administrator typed, so only fields every compatible server accepts are sent.
 function shapeRequest(payload: unknown, c: LlmConfig): unknown {
   if (!isRecord(payload)) return undefined;
   if (c.api === "anthropic") return { ...payload, ...(/^claude-(opus|sonnet|fable)-5/.test(c.model) ? { output_config: { effort: "high" } } : {}) };
   const { max_completion_tokens: _a, max_tokens: _b, store: _c, ...rest } = payload;
-  // plain strings: not every compatible server reads a list of text parts
   if (Array.isArray(rest.messages)) rest.messages = rest.messages.map((m: unknown) => (isRecord(m) && Array.isArray(m.content) && m.content.every((p: unknown) => isRecord(p) && p.type === "text") ? { ...m, content: m.content.map((p: { text?: unknown }) => String(p.text ?? "")).join("\n") } : m));
   const max = CLAUDE_4_PLUS.test(c.model) ? OUTPUT_TOKENS : c.local ? LOCAL_OUTPUT_TOKENS : 0;
-  return { ...rest, ...(max ? { max_tokens: max } : {}), ...(c.local ? { dry_multiplier: 0.8 } : {}) }; // llama.cpp's DRY sampler: small models otherwise repeat one finding until they run out of tokens
+  return { ...rest, ...(max ? { max_tokens: max } : {}), ...(c.local ? { dry_multiplier: 0.8 } : {}) };
 }
 
-// A server that refuses a field CodeOtter can do without is asked again without it: the tool list, for a model without tool
-// support (many Ollama models; the prompt spells out the answer and repairToolCalls() turns it into the call), and
-// stream_options, which only asks for token counts.
 function withoutRefused(status: number, reply: string, body: string): string {
   if (status !== 400 && status !== 404 && status !== 422) return "";
   const payload: unknown = JSON.parse(body);
@@ -124,11 +106,9 @@ function withoutRefused(status: number, reply: string, body: string): string {
 
 export interface ModelRun {
   model: Model<Api>;
-  // One request. `retries` covers rate limits and server errors.
   stream(context: TranscriptContext, options?: SimpleStreamOptions, retries?: number): Promise<AssistantMessageEventStream>;
-  failure(): unknown; // why the last request failed, when the transport knows
+  failure(): unknown;
 }
-// A configured language model (hosted, Ollama, llama.cpp sidecar) as Pi calls it.
 export function modelRun(c: LlmConfig): ModelRun {
   const anthropic = c.api === "anthropic";
   const label = c.local?.label || PROVIDERS[c.provider]?.label || c.provider;
@@ -142,9 +122,7 @@ export function modelRun(c: LlmConfig): ModelRun {
     model,
     failure: () => last?.failure(),
     async stream(context, options = {}, retries = 0) {
-      // per request: a sidecar stops when idle and can come back on another port
       const base = c.local ? `http://127.0.0.1:${await ensureSidecar(c.local)}/v1` : c.baseUrl.replace(/\/+$/, "");
-      // A model server on this machine runs on the CPU like the bundled local models, so a long diff can take minutes.
       last = wire(`llm:${c.provider}`, label, anthropic ? "Anthropic" : "LLM", base, c.provider, anthropic ? 600000 : isLocalServer(c) ? 900000 : 180000, anthropic ? async (r) => r : asEventStream, withoutRefused);
       const signals = [options.signal, c.signal].filter((s): s is AbortSignal => !!s);
       return api.streamSimple({ ...model, baseUrl: base }, context, {
@@ -162,13 +140,11 @@ export function modelRun(c: LlmConfig): ModelRun {
   };
 }
 export const withoutThinking = (text: string): string => text.replace(/<think>[\s\S]*?<\/think>/g, "");
-// The error a failed or cut-off answer stands for; undefined when the answer is whole.
 export function answerError(m: AssistantMessage, run: Pick<ModelRun, "failure">, c: LlmConfig): Error | undefined {
   if (m.stopReason === "error" || m.stopReason === "aborted") return asError(run.failure() ?? (c.signal?.aborted ? c.signal.reason : undefined), m.errorMessage || `${c.provider}/${c.model} failed`);
   if (m.stopReason === "length") return new Error(`${c.provider}/${c.model} was cut off at its output limit: the answer is incomplete`);
   return undefined;
 }
-// One prompt in, the whole answer out.
 export async function complete(prompt: string, c: LlmConfig): Promise<AssistantMessage> {
   assertModel(c);
   const run = modelRun(c);
@@ -179,11 +155,6 @@ export async function complete(prompt: string, c: LlmConfig): Promise<AssistantM
   return m;
 }
 
-// --- Tool calls written as text -----------------------------------------------------------------------------------------
-// Small local models (Qwen2.5-Coder) and servers without a tool parser write the call into the answer. The stream adapter
-// below turns that text into the tool call it stands for, so the agent sees the same shape from every model.
-
-// The top-level JSON objects in a text, in order; braces inside strings do not count.
 export function jsonObjects(text: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
@@ -205,7 +176,6 @@ export function jsonObjects(text: string): Record<string, unknown>[] {
   }
   return out;
 }
-// `final` names the tool whose arguments a model may write bare, recognised by one of `finalKeys`.
 export interface TextTools { names: string[]; final: string; finalKeys: string[] }
 export function textToolCalls(text: string, t: TextTools): { name: string; arguments: Record<string, unknown> }[] {
   const calls: { name: string; arguments: Record<string, unknown> }[] = [];
@@ -219,7 +189,6 @@ export function textToolCalls(text: string, t: TextTools): { name: string; argum
   return calls;
 }
 let textCallId = 0;
-// Passes a stream through and, when the finished answer has no tool call but its text holds one, finishes with that call.
 export function repairToolCalls(source: AssistantMessageEventStream, t: TextTools): AssistantMessageEventStream {
   const out = createAssistantMessageEventStream();
   void (async () => {
@@ -236,10 +205,6 @@ export function repairToolCalls(source: AssistantMessageEventStream, t: TextTool
   return out;
 }
 
-// --- System One ---------------------------------------------------------------------------------------------------------
-// One request of typed questions. Pi reads `type` and `confidence` on every answer and refuses a reply that lacks one; some
-// runtimes leave them out and CodeOtter uses neither, so the reply is completed before Pi parses it. A question the model
-// left unanswered is missing from the result: the caller names it.
 export async function classify(state: S1State, questions: S1Questions, c: S1Config): Promise<S1Answers> {
   const label = S1_PROVIDERS[c.provider]?.label || c.provider;
   const base = c.local ? `http://127.0.0.1:${await ensureSidecar(c.local)}` : c.baseUrl.replace(/\/+$/, "");
@@ -255,7 +220,6 @@ export async function classify(state: S1State, questions: S1Questions, c: S1Conf
     return Response.json({ ...(isRecord(body) ? body : {}), answers });
   });
   const model: ClassifierModel<"typesafe-system-one"> = { type: "classifier", id: c.model, name: c.model, api: "typesafe-system-one", provider: c.provider, baseUrl: `${base}/v1`, input: ["text"], cost: NO_COST, contextWindow: 0 };
-  // a bool question's criteria are optional on the wire and CodeOtter's questions say it all
   const ask = Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, q.type === "noul" ? { ...q, type: "bool" } : q])) as ClassifierContext["questions"];
   const r = await typesafeSystemOneApi().classify(model, { state: state as ClassifierContext["state"], questions: ask }, {
     apiKey: c.apiKey || "none", headers: headersFor(c.apiKey),

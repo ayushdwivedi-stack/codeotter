@@ -1,4 +1,4 @@
-// PR tools (describe, improve, ask, docs, changelog) and comment commands.
+// Pull request tools and comment commands.
 import { APP_URL, attribution, IS_SERVER } from "./config.ts";
 import { store } from "./store.ts";
 import { createPrComment, forgeId, forgeOf, ghAsApp, ghAsync, isForgeRepo, parsePrUrl, prUrlFor, readPr, repos } from "./git.ts";
@@ -19,10 +19,8 @@ import type { Guide, PullRequest, ReviewSettings } from "./context.ts";
 import type { Finding } from "./engines.ts";
 import type { LlmConfig } from "./models.ts";
 
-// A PR comment as the commands read it: a GitHub issue comment (webhook or REST) or a forge adapter's ForgeComment.
 export interface PrComment { id?: number | string; body?: string; created_at?: string; html_url?: string; prNumber?: number; author_association?: string; user?: { id?: number | string; login?: string } }
 export interface PrCommand { cmd: string; arg: string }
-// What every PR tool gets: the PR, its diff (dynamic context, compressed to the budget) and the review settings.
 export interface PrToolContext { pr: PullRequest; repo: string; c: LlmConfig; rc: ReviewSettings; guide: Guide | null; diff: string }
 export type Suggestion = Finding & { label: string };
 export interface PrToolOutput { markdown: string; data: { suggestions?: Suggestion[]; [field: string]: unknown } }
@@ -30,15 +28,12 @@ export type PrToolResult = PrToolOutput & { tool: string; label: string; headSha
 export interface PrTool {
   label: string;
   applyLabel?: string;
-  input?: string; // the tool needs this text (Ask: the question)
+  input?: string;
   run(ctx: PrToolContext, question: string): Promise<PrToolOutput>;
   apply?(target: { pr: PullRequest }, result: PrToolResult): Promise<string>;
 }
 
 // <pr-tools>
-// PR tools: one language model call each over the pull request and its diff (dynamic context, compressed to the review
-// budget). The model answers JSON; the server renders markdown from normalised fields only. The review page runs them
-// from one generic card, and PR comment commands run them by id. Results are kept in memory per pull request.
 export const oneLine = (x: unknown, max: number) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const mdCell = (x: unknown, max: number) => oneLine(x, max).replace(/[|`]/g, (ch) => (ch === "|" ? "\\|" : "'"));
 const listOf = (x: unknown): unknown[] => (Array.isArray(x) ? x : x == null ? [] : [x]);
@@ -47,7 +42,7 @@ async function askJson(c: LlmConfig, text: string, what: string): Promise<Record
   const out = await askModel(text, { ...c, temperature: 0.2 });
   try {
     const j: unknown = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
-    return isObj(j) ? j : {}; // always an object: the text parsed starts with { and ends with }
+    return isObj(j) ? j : {};
   } catch {
     throw new Error(`${c.provider}/${c.model} did not return valid JSON for ${what}`);
   }
@@ -72,7 +67,7 @@ async function prToolContext(prUrl: string): Promise<PrToolContext> {
 const DESCRIBE_TYPES = ["Bug fix", "Feature", "Refactor", "Performance", "Security", "Tests", "Docs", "Config", "Dependencies", "Chore"];
 const DESCRIBE_RE = /<!-- codeotter:describe -->[\s\S]*?<!-- \/codeotter:describe -->/;
 async function updatePrBody(pr: PullRequest, body: string) {
-  const { repo, number } = parsePrUrl(pr.url)!; // a PR read back from its own URL
+  const { repo, number } = parsePrUrl(pr.url)!;
   if (isForgeRepo(repo)) return forgeOf(repo).setBody(repo, number, body);
   return ghAsApp(repo, "api", "--method", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `body=${body}`);
 }
@@ -100,7 +95,6 @@ ${diff}`, "Describe");
       ].join("\n");
       return { markdown, data: { title, types, summary, files } };
     },
-    // Writes the generated block into the PR body, keeping the author's own text; a later run replaces the block.
     async apply({ pr }, result) {
       const block = `<!-- codeotter:describe -->\n### 🦦 CodeOtter description\n\n${result.markdown}\n<!-- /codeotter:describe -->`;
       const body = String(pr.body || "");
@@ -127,7 +121,6 @@ ${diff}`, "Ask");
   improve: {
     label: "Improve",
     applyLabel: "Post inline suggestions",
-    // Code suggestions only (no scores): each replaces a line range of the new file, then the self-check scores them.
     async run({ pr, c, rc, guide, diff }) {
       const out = await askJson(c, `Suggest concrete code improvements to the lines this pull request adds or changes (lines starting with "+" in the diff): bugs, missing error handling, security, performance, clarity. Each suggestion replaces lines start_line..end_line of the new file with "improved", which must be complete, correctly indented code for exactly those lines. Do not suggest adding comments or docstrings, reformatting, or restating the code. Reply with ONLY a JSON object:
 {"suggestions":[{"file":"path","start_line":10,"end_line":12,"label":"one of: ${IMPROVE_LABELS.join(", ")}","title":"short","why":"one or two sentences","improved":"replacement code"}]}
@@ -137,7 +130,6 @@ ${prBrief(pr, guide)}
 Diff:
 ${diff}`, "Improve");
       let items = suggestionItems(out, diff, IMPROVE_LABELS, "enhancement");
-      // reflectFindings returns the same findings spread with a confidence, so each keeps its label
       if (rc.reflectMin > 0 && items.length) items = (await reflectFindings(pr, diff, c, rc, items)) as Suggestion[];
       items = items.slice(0, rc.maxFindings);
       return { markdown: suggestionsMarkdown(items), data: { suggestions: items } };
@@ -147,7 +139,6 @@ ${diff}`, "Improve");
   docs: {
     label: "Docs",
     applyLabel: "Post inline suggestions",
-    // Docstrings for functions and classes this PR adds or changes that have none, in the language's own convention.
     async run({ pr, c, rc, guide, diff }) {
       const out = await askJson(c, `Write documentation for functions, methods and classes that this pull request adds or changes (lines starting with "+" in the diff) and that have no doc comment. Use the language's convention (JSDoc, Python docstring, Go doc comment, Rust ///, and so on) and the style already used in the file. Say what it does, its parameters, what it returns and what it throws; nothing the name already says. Each suggestion replaces lines start_line..end_line of the new file (the declaration line, or the lines the docstring goes into) with "improved": the documentation plus those same lines, unchanged and correctly indented. Reply with ONLY a JSON object:
 {"suggestions":[{"file":"path","start_line":10,"end_line":10,"title":"Document functionName","improved":"documentation and the original lines"}]}
@@ -163,7 +154,6 @@ ${diff}`, "Docs");
   },
   changelog: {
     label: "Changelog",
-    // An entry in the style of the repository's own changelog (read from the PR head), for the author to paste.
     async run({ pr, c, guide, diff }) {
       const files = await headFileTexts(pr, CHANGELOG_FILES);
       const [file, text = ""] = [...files].find(([, t]) => t.trim()) || [];
@@ -180,7 +170,6 @@ ${diff}`, "Changelog");
 };
 const IMPROVE_LABELS = ["possible issue", "security", "performance", "error handling", "maintainability", "enhancement"];
 const CHANGELOG_FILES = ["CHANGELOG.md", "CHANGES.md", "HISTORY.md"];
-// Model suggestions -> findings with a line range, a label from `labels`, and cleaned prose.
 type RawSuggestion = { file: string; improved: string; [field: string]: unknown };
 const suggestionItems = (out: Record<string, unknown>, diff: string, labels: string[], fallback: string): Suggestion[] => listOf(out.suggestions)
   .filter((s): s is RawSuggestion => isObj(s) && typeof s.file === "string" && Number(s.end_line) > 0 && typeof s.improved === "string" && !!s.improved.trim())
@@ -204,10 +193,8 @@ async function postSuggestions({ pr }: { pr: PullRequest }, result: PrToolResult
   const { posted, mode } = await postInlineSuggestionsOnPr({ pr, review: { findings } }, repoOf(pr));
   return `Posted ${posted} suggestion(s)${mode === "pr_comment_fallback" ? " as a PR comment (lines outside the diff)" : ""}`;
 }
-// Model prose posted to a PR: no HTML comments (they could forge CodeOtter's comment markers) and no live @mentions.
 const proseOf = (x: unknown, max: number) => String(x ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").replace(/(^|[^\w`])@(?=[\w-])/g, "$1@\u200b").trim().slice(0, max);
 const toolResults = new Map<string, PrToolResult>();
-// Caches keyed by PR or commit grow with every review; keep the newest entries only.
 export const capMap = (map: Map<unknown, unknown>, max: number) => { while (map.size > max) map.delete(map.keys().next().value); };
 export async function runPrTool(prUrl: string, id: string, { question = "", action = "run" } = {}): Promise<PrToolResult & { message?: string }> {
   const tool = PR_TOOLS[id];
@@ -226,7 +213,6 @@ export async function runPrTool(prUrl: string, id: string, { question = "", acti
   if (action === "comment") {
     const pr = { url: prUrl, number: parsePrUrl(prUrl)!.number };
     const body = `<!-- codeotter:tool:${id} -->\n### 🦦 CodeOtter · ${tool.label}\n\n${result.markdown}\n\n---\n🔗 **[Open on CodeOtter →](${APP_URL}/review?pr=${encodeURIComponent(prUrl)})**${attribution()}`;
-    // only `extra` is posted, which reads nothing of the PR beyond its URL and number
     await syncPrComments({ pr }, repoOf(pr), { extra: [[`<!-- codeotter:tool:${id} -->`, body, tool.label]] });
     return { ...result, message: "Posted as a PR comment" };
   }
@@ -239,11 +225,6 @@ export async function runPrTool(prUrl: string, id: string, { question = "", acti
 // </pr-tools>
 
 // <pr-commands>
-// PR comment commands: a comment whose first line is /review, /describe, /improve, /docs, /changelog, /ask <question> or
-// /fix [n | stacked] runs that action and replies on the pull request. Off unless enabled in Settings, and only the repository's owner,
-// members and collaborators can trigger one: anyone can comment on a public repository and spend its model budget.
-// /override <check|all> <reason> has its own switch and rule (merge-checks.ts: requested reviewers, never the author),
-// checked when it runs; the queue neither requires comment commands nor write access for it.
 const COMMANDS = ["review", "describe", "improve", "ask", "docs", "changelog", "fix", "override"];
 export const commandEnabled = (cmd: string, rc: { commands?: boolean; overrides?: boolean }) => (cmd === "override" ? !!rc.overrides : !!rc.commands);
 export function parseCommand(body: unknown): PrCommand | null {
@@ -251,12 +232,10 @@ export function parseCommand(body: unknown): PrCommand | null {
   if (!m || !COMMANDS.includes(m[1].toLowerCase())) return null;
   return { cmd: m[1].toLowerCase(), arg: String(m[2] || "").trim().slice(0, 2000) };
 }
-// The pull request a comment belongs to: adapters set prNumber; otherwise its web link (GitHub /pull/7#..., Gitea /pulls/7#...).
 export const commentPrNumber = (c: PrComment | null | undefined) => Number(c?.prNumber) || Number((String(c?.html_url || "").match(/\/pulls?\/([1-9]\d*)(?:#|$)/) || [])[1]) || 0;
-// Who may run a comment command: write access on GitHub and Forgejo/Gitea, see each adapter's trusted() for the others.
 export async function commenterTrusted(repo: string, c: PrComment): Promise<boolean> {
   if (!isForgeRepo(repo)) return ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.author_association || "");
-  return forgeOf(repo).trusted(repo, c as ForgeComment); // a forge repository's comments come from its adapter
+  return forgeOf(repo).trusted(repo, c as ForgeComment);
 }
 async function commentsSince(repo: string, since: string): Promise<PrComment[]> {
   if (isForgeRepo(repo)) return forgeOf(repo).commentsSince(repo, since);
@@ -278,9 +257,8 @@ export async function runCommand(repo: string, c: PrComment, { cmd, arg }: PrCom
       } else if (cmd === "override") {
         await createPrComment(prUrl, repo, number, `🦦 CodeOtter \`/override\`: ${await overrideChecks(repo, number, c.user || {}, arg)}`);
       } else if (cmd === "fix" && arg.toLowerCase() === "stacked") {
-        await fixStacked(prUrl, repo); // a fix branch and pull request; it comments the link itself
+        await fixStacked(prUrl, repo);
       } else if (cmd === "fix") {
-        // suggestions only: nothing is pushed to the branch
         await createPrComment(prUrl, repo, number, `🦦 CodeOtter \`/fix${arg ? ` ${oneLine(arg, 20)}` : ""}\`: ${await fixFindings(prUrl, repo, arg)}`);
       } else {
         await runPrTool(prUrl, cmd, { question: arg });
@@ -295,17 +273,12 @@ export async function runCommand(repo: string, c: PrComment, { cmd, arg }: PrCom
 // </pr-commands>
 
 // <thread-replies>
-// Replies under CodeOtter's inline comments. A trusted reply in a thread whose root is a CodeOtter inline comment gets an
-// answer from the language model in the same thread, given the finding, its hunk and the conversation. "@codeotter
-// remember <rule>" records a team learning; a reply the model reads as "intentional / false positive" is offered one.
-// Same switch and trust rule as comment commands. Never answers CodeOtter's own comments (marked) or bots. Queue only.
 const ROOT_MARK = "<!-- codeotter:suggestion:";
 const REPLY_MARK = "<!-- codeotter:reply -->";
 const REMEMBER_RE = /@codeotter\s+remember\b:?\s*([\s\S]+)/i;
-const REPLY_WINDOW = 30 * 60e3; // a thread scan (no comment id) answers only replies this recent
+const REPLY_WINDOW = 30 * 60e3;
 const isOurs = (c: ThreadComment, meId: string) => c.bot || c.body.includes("<!-- codeotter:") || (!!meId && String(c.user.id) === meId);
 const plain = (s: string, max: number) => String(s || "").replace(/<!--[\s\S]*?(-->|$)/g, "").trim().slice(0, max);
-// GitHub review comments, grouped by thread: in_reply_to_id always names the thread's first comment.
 function githubThreads(raw: unknown): ThreadComment[][] {
   const threads = new Map<string, ThreadComment[]>();
   for (const c of (Array.isArray(raw) ? raw.flat() : []) as unknown[]) {
@@ -331,7 +304,6 @@ function replyInThread(repo: string, number: number, root: ThreadComment, text: 
   if (isForgeRepo(repo)) return forgeOf(repo).replyInThread!(repo, number, root, body);
   return ghAsApp(repo, "api", "--method", "POST", `repos/${repo}/pulls/${number}/comments/${Number(root.id)}/replies`, "-f", `body=${body}`);
 }
-// One queued job: a PR's threads, answering the comment `commentId` (GitHub webhook) or any recent unanswered reply.
 export async function answerReplies(repo: string, number: number, commentId = ""): Promise<number> {
   if (!(await reviewConfig(repo)).commands) return 0;
   if (isForgeRepo(repo) && !forgeOf(repo).reviewThreads) return 0;
@@ -341,12 +313,11 @@ export async function answerReplies(repo: string, number: number, commentId = ""
   for (const t of await reviewThreads(repo, number)) {
     const root = t[0], last = t[t.length - 1];
     if (t.length < 2 || !root.body.includes(ROOT_MARK) || (meId && String(root.user.id) !== meId)) continue;
-    if (isOurs(last, meId)) continue; // answered already, or a bot
+    if (isOurs(last, meId)) continue;
     if (commentId ? String(last.id) !== commentId : !(Date.now() - Date.parse(last.created_at) < REPLY_WINDOW)) continue;
     if (!remember(HANDLED_COMMENTS, `${repo}#reply:${last.id}`)) continue;
     const asComment: PrComment = { id: last.id, body: last.body, created_at: last.created_at, prNumber: number, author_association: last.author_association, user: last.user };
     if (!(await commenterTrusted(repo, asComment).catch(() => false))) continue;
-    // audited like a comment command: who replied, and whether the reply saved a team learning
     const login = String(last.user.login || "unknown");
     const actor = { id: `comment:${login}`, name: login };
     await audit(actor, "command.run", prUrlFor(repo, number), { command: REMEMBER_RE.test(plain(last.body, 2000)) ? "@codeotter remember" : "reply", thread: String(root.id) }, orgOfRepo(repo));
@@ -368,7 +339,6 @@ async function answerThread(repo: string, number: number, t: ThreadComment[]) {
   try {
     if (!c.model) throw new Error("Replies need a language model: open Admin / Model provider");
     if (c.api === "codereviewer") throw new Error("CodeReviewer cannot hold a conversation: pick a language model in Admin / Model provider");
-    // servers whose thread comments carry no diff hunk (GitLab): cut it from the pull request's diff
     const hunk = root.hunk || (isForgeRepo(repo) && root.path && root.line > 0 ? hunkAt(await forgeOf(repo).diff(repo, number).catch(() => ""), root.path, root.line) : "");
     const history = t.slice(1, -1).slice(-10).map((x) => `${isOurs(x, "") ? "CodeOtter" : x.user.login || "reviewer"}: ${plain(x.body, 1500)}`).join("\n\n");
     const out = await askJson(c, `You are CodeOtter. A developer replied under one of your inline review comments on pull request #${number}. Answer the latest reply directly and briefly: explain, concede when the reply is right, or hold your point with a concrete reason from the code. Do not repeat your original comment. Reply with ONLY a JSON object:
@@ -387,7 +357,6 @@ ${plain(last.body, 3000)}`, "a thread reply");
     const answer = proseOf(out.answer, 4000);
     if (!answer) throw new Error(`${c.provider}/${c.model} returned no reply`);
     const learning = out.dismissed === true ? oneLine(proseOf(out.learning, 300), 300).replace(/`/g, "'") : "";
-    // the model read the reply as pushback: signal for learned rules
     if (out.dismissed === true) await noteReply(repo, prUrlFor(repo, number), root.body);
     await replyInThread(repo, number, root, learning ? `${answer}\n\nTo keep this as a team learning, reply \`@codeotter remember ${learning}\`` : answer);
   } catch (e) {
@@ -396,8 +365,6 @@ ${plain(last.body, 3000)}`, "a thread reply");
   }
 }
 // </thread-replies>
-// Every minute: each onboarded repository's comments since the last poll, oldest first. The first poll after enabling
-// looks back five minutes, so older comments never fire.
 let commandPolling = false;
 if (IS_SERVER) setInterval(async () => {
   if (commandPolling) return;
@@ -407,13 +374,10 @@ if (IS_SERVER) setInterval(async () => {
     for (const repo of await repos()) {
       const rc = await reviewConfig(repo);
       if (!rc.commands && !rc.overrides) {
-        // marked once while off; the first poll after turning commands on starts from that moment, so nothing posted
-        // while they were off ever runs (and an off repository costs no writes)
         if (seen[repo] !== "off") { seen[repo] = "off"; await store.setSetting("commandsSeen", seen); }
         continue;
       }
       if (seen[repo] === "off") { seen[repo] = new Date().toISOString(); await store.setSetting("commandsSeen", seen); continue; }
-      // webhooks deliver comments as they happen; this loop is the catch-up for a forge with no recent delivery
       if (webhookHealthy(forgeId(repo) || "github") && Date.now() - (lastCatchUp[forgeId(repo) || "github"] || 0) < CATCH_UP_EVERY) continue;
       const since = seen[repo] || new Date(Date.now() - 5 * 60e3).toISOString();
       let list;
@@ -430,7 +394,7 @@ if (IS_SERVER) setInterval(async () => {
         if (Date.parse(at) > Date.parse(latest)) latest = new Date(Date.parse(at)).toISOString();
         const command = parseCommand(c.body);
         if (!command || !commentPrNumber(c) || !commandEnabled(command.cmd, rc)) continue;
-        if (!remember(HANDLED_COMMENTS, `${repo}#${c.id}`)) continue; // a webhook already ran it
+        if (!remember(HANDLED_COMMENTS, `${repo}#${c.id}`)) continue;
         if (command.cmd !== "override" && !(await commenterTrusted(repo, c).catch(() => false))) continue;
         await runCommand(repo, c, command).catch((e) => console.warn(`[commands] ${repo} /${command.cmd}: ${e.message}`));
       }

@@ -1,12 +1,9 @@
-// MCP access tokens: long-lived personal Bearer tokens for MCP clients (Claude Code, Codex, `codeotter connect`).
-// A token acts as the account that created it, with that account's current role and repositories, and only on /mcp.
-// Only a SHA-256 hash is stored (settings key "mcpTokens"); the token itself is shown once, when it is created.
+// Personal access tokens for MCP clients.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { PB_URL, store } from "./store.ts";
 import { userView } from "./access.ts";
 import type { SessionUser } from "./access.ts";
 
-// `user` is the account id ("" in file-storage mode, where every visitor is the owner).
 export interface McpToken { id: string; user: string; name: string; hash: string; hint: string; created: string; lastUsed?: string }
 
 export const MCP_TOKEN_PREFIX = "cot_";
@@ -32,7 +29,6 @@ export async function createMcpToken(user: SessionUser | null | undefined, rawNa
   return { token, row };
 }
 
-// Owners may revoke any token; everyone else only their own.
 export async function revokeMcpToken(id: string, user: SessionUser | null | undefined, isOwner: boolean): Promise<McpToken> {
   const all = await mcpTokens();
   const hit = all.find((t) => t.id === id);
@@ -41,8 +37,6 @@ export async function revokeMcpToken(id: string, user: SessionUser | null | unde
   return hit;
 }
 
-// The account a token acts as, or null (unknown, revoked, or its account lost its role or was deleted).
-// lastUsed is written at most once an hour per token.
 export async function mcpTokenUser(token: string): Promise<SessionUser | null> {
   if (!TOKEN_RE.test(token)) return null;
   const hash = Buffer.from(sha256(token), "hex");

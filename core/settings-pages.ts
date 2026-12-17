@@ -1,4 +1,4 @@
-// Sign-in providers, git connections and SETTINGS_PAGES: every settings page as JSON.
+// Every settings page as JSON.
 import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { APP_URL, FORGE_API, FORGE_IDS, forgeOrigin, FORGES, REPO_RE } from "./config.ts";
@@ -30,7 +30,6 @@ import { AT_RISK, queueSetting, SLA_MAX, slaHoursOf } from "./review-next.ts";
 import { dockerStatus, LIMITS, normalizeSandbox, SANDBOX_TIMEOUTS, sandboxConfig, sandboxReady } from "./sandbox.ts";
 import { analyzerAsset, analyzerBin, ANALYZER_IDS, ANALYZERS, canInstall, installAnalyzer, isAnalyzerId, removeAnalyzer } from "./analyzers.ts";
 
-// Page JSON drawn by web/src/components/json-form.tsx (Field, Section, Action, Row there).
 export type Option = { value: string | number; label: string; icon?: string };
 export type FieldType = "text" | "password" | "select" | "multiselect" | "combo" | "picker" | "number" | "range" | "checkbox" | "readonly" | "list" | "table" | "textarea" | "rows";
 export type Field = {
@@ -38,13 +37,13 @@ export type Field = {
   label: string;
   type: FieldType;
   columns?: { key: string; label: string }[];
-  fields?: Field[]; // rows: sub-fields of each repeatable row
+  fields?: Field[];
   hint?: string;
   text?: string;
   placeholder?: string;
   options?: Option[];
   optionsBy?: { field: string; map: Record<string, (string | Option)[]> };
-  optionsFrom?: { action: string; on: string[] }; // live options: the page action is posted the dialog's values when a field in `on` changes
+  optionsFrom?: { action: string; on: string[] };
   defaultBy?: { field: string; map: Record<string, string> };
   hideWhen?: { field: string; in: string[] };
   link?: { label: string; url: string };
@@ -55,14 +54,12 @@ export type Field = {
   step?: number;
 };
 export type Action = { id: string; label: string; variant?: "default" | "outline"; disabled?: boolean; icon?: string; iconOnly?: boolean; loading?: boolean; danger?: boolean };
-export type RowSettings = { title?: string; description?: string; help?: string; fields: Field[]; values: Record<string, unknown> }; // help: setup guide, a ? beside the title
+export type RowSettings = { title?: string; description?: string; help?: string; fields: Field[]; values: Record<string, unknown> };
 export type Row = { id: string; label: string; cells: Record<string, Cell>; actions?: Action[]; settings?: RowSettings; toggle?: boolean; toggleDisabled?: boolean; state?: string };
 export type Section = { id: string; title: string; description?: string; fields: Field[]; actions?: Action[]; poll?: number };
 export type PageData = { sections: Section[]; values: Record<string, Record<string, unknown>> };
 export type SettingsGroup = "workspace" | "admin" | "repo";
-// ?org= and ?repo= of the request.
 export type PageScope = { org?: string; repo?: string };
-// A request body: untrusted JSON, read through rec() / arr() and String() / Number() / !!.
 export type Body = Record<string, unknown>;
 export type CookieWriter = { setCookie(name: string, value: string, maxAgeSeconds: number): void };
 export type ActionResult = { message: string } | { submit: { url: string; fields: Record<string, string> } } | { options: Option[] };
@@ -71,7 +68,6 @@ export interface SettingsPage {
   title: string;
   group: SettingsGroup;
   access: Access;
-  // `view`: the body just posted (a page whose Apply only changes what it shows, e.g. the audit log's filter).
   load(scope?: PageScope, user?: SessionUser | null, view?: Body): Promise<PageData>;
   save(body: Body, scope?: PageScope, user?: SessionUser | null): Promise<void>;
   test?(): Promise<{ ok: boolean; reply: string; ms?: number }>;
@@ -81,10 +77,8 @@ export type LoginProvider = { label: string; pb: string };
 export interface OAuthFlow { provider: string; state?: string; codeVerifier?: string; back: string; expires: number }
 export interface ForgeConnection { save(body: Body): Promise<void>; test(): Promise<{ ok: boolean; reply: string }> }
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
-// A body field read as an object (anything else has no fields) or as a list.
 const rec = (x: unknown): Record<string, unknown> => (isObj(x) ? x : {});
 const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
-// One learned rule as a Learnings table row. Every action is shown; those that do not apply are disabled.
 const RULE_TONE: Record<RuleRow["status"], Tone> = { active: "ok", off: "muted", locked: "info", suggested: "warn" };
 function ruleTableRow(r: RuleRow): Row {
   const live = r.status === "active" || r.status === "locked";
@@ -106,28 +100,19 @@ function ruleTableRow(r: RuleRow): Row {
     actions,
   };
 }
-// The table row the UI marked as edited, if any.
 const editedRow = (table: unknown, ok: (r: Record<string, unknown>) => boolean) => arr(rec(table).rows).find((r): r is Record<string, unknown> => isObj(r) && !!r.edited && ok(r));
 
-// Settings are schema-driven: each page is { title, load() -> { sections, values }, save(body), test?() }.
-// The server describes sections and fields as JSON; the UI has one generic renderer and a sidebar link per page.
-// Field types: select, combo (select + free text), text, password, number, range, checkbox, readonly.
 const mask = (secret: string | undefined) => (secret ? `\u2022\u2022\u2022\u2022${secret.slice(-4)}` : "");
 const byProvider = <T>(pick: (x: ProviderDef) => T) => Object.fromEntries(Object.entries(PROVIDERS).map(([k, x]) => [k, pick(x)]));
-// Sign-in providers: GitHub plus every git server PocketBase has an OAuth2 provider for (Azure DevOps signs in through
-// Microsoft Entra ID, so its row is "Microsoft"; Bitbucket Data Center has no sign-in), plus generic OpenID Connect SSO.
 export const LOGIN_PROVIDERS: Record<string, LoginProvider> = {
   github: { label: "GitHub", pb: "github" },
   ...Object.fromEntries(FORGE_IDS.filter((id) => FORGES[id].pb).map((id) => [id, { label: FORGES[id].signInLabel || FORGES[id].label, pb: FORGES[id].pb || "" }])),
   sso: { label: "SSO", pb: SSO_PB },
 };
 export const oauthFlows = new Map<string, OAuthFlow>();
-// Microsoft Entra ID sign-in is pinned to one tenant: its users' email addresses are then set by that directory's admins,
-// which is what lets an invite match them by email. The multi-tenant endpoints are refused.
 const ENTRA = "https://login.microsoftonline.com";
 export const ENTRA_TENANT_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)$/i;
 export const entraTenant = (p: { authURL?: string } | null | undefined) => (String(p?.authURL || "").match(/^https:\/\/login\.microsoftonline\.com\/([^/]+)\/oauth2\//) || [])[1] || "";
-// Setup guide for each sign-in row: a section of the Sign-in providers docs page, keyed by PocketBase provider name.
 const SIGN_IN_DOCS = "https://docs.codeotter.io/docs/sign-in?utm_source=app&utm_medium=settings";
 const signInHelp = (pb: string) => `${SIGN_IN_DOCS}#${pb === SSO_PB ? "openid-connect-sso" : pb === "oidc" ? "forgejo" : pb}`;
 const OAUTH_APP_LINKS: Record<string, string> = {
@@ -135,8 +120,6 @@ const OAUTH_APP_LINKS: Record<string, string> = {
   bitbucket: "https://support.atlassian.com/bitbucket-cloud/docs/use-oauth-on-bitbucket-cloud/",
   microsoft: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
 };
-// The PocketBase OAuth2 provider entry for a sign-in row. GitHub and Bitbucket use PocketBase's built-in endpoints;
-// Forgejo, Gitea and GitLab point at their configured server; Microsoft at the one tenant.
 export function oauthProvider(id: string, current: Partial<OAuthProviderConfig> | undefined, clientId: unknown, clientSecret: unknown, tenant: unknown = ""): OAuthProviderConfig {
   const spec = LOGIN_PROVIDERS[id];
   const base = { ...current, name: spec.pb, clientId: String(clientId || "").trim(), ...(clientSecret ? { clientSecret: String(clientSecret) } : {}) };
@@ -152,8 +135,6 @@ export function oauthProvider(id: string, current: Partial<OAuthProviderConfig> 
   return { ...base, displayName: spec.label, pkce: true,
     authURL: `${url}/login/oauth/authorize`, tokenURL: `${url}/login/oauth/access_token`, userInfoURL: id === "gitea" ? `${url}/api/v1/user` : `${url}/login/oauth/userinfo` };
 }
-// SSO: any OpenID Connect identity provider (Okta, Entra ID, Google Workspace, Keycloak, Authentik, JumpCloud), set up from
-// its issuer's discovery document. The admin's own server, so plain http is allowed only on this machine.
 const oidcUrl = (value: string, what: string): URL => {
   let u: URL;
   try { u = new URL(value); } catch { throw new Error(`${what} is not a URL`); }
@@ -175,13 +156,11 @@ export async function discoverOidc(input: unknown): Promise<OidcEndpoints> {
   const ep = (k: string) => { const v = d[k]; if (typeof v !== "string" || !v) throw new Error(`The discovery document has no ${k}`); return oidcUrl(v, k).href; };
   return { issuer: d.issuer, authURL: ep("authorization_endpoint"), tokenURL: ep("token_endpoint"), userInfoURL: ep("userinfo_endpoint"), jwksURL: ep("jwks_uri") };
 }
-// "Allowed email domains" as typed: comma or space separated, an optional leading @.
 export function parseDomains(v: unknown): string[] {
   const list = [...new Set((Array.isArray(v) ? v : String(v ?? "").split(/[\s,]+/)).map((x) => String(x).trim().toLowerCase().replace(/^@/, "")).filter(Boolean))];
   for (const d of list) if (!isEmailDomain(d)) throw new Error(`Not an email domain: ${d}`);
   return list;
 }
-// The PocketBase oidc2 entry: discovered endpoints, and the issuer plus JWKS so PocketBase checks the ID token.
 function ssoProvider(current: Partial<OAuthProviderConfig> | undefined, clientId: string, clientSecret: unknown, displayName: unknown, ep: OidcEndpoints): OAuthProviderConfig {
   return { ...current, name: SSO_PB, clientId, ...(clientSecret ? { clientSecret: String(clientSecret) } : {}), displayName: String(displayName || "").trim().slice(0, 40) || "SSO", pkce: true,
     authURL: ep.authURL, tokenURL: ep.tokenURL, userInfoURL: ep.userInfoURL, extra: { ...current?.extra, jwksURL: ep.jwksURL, issuers: [ep.issuer] } };
@@ -191,7 +170,6 @@ export const FORGE_CONNECTIONS: Record<string, ForgeConnection> = Object.fromEnt
     async save(body) {
       if (!body[id]) return;
       const v = rec(body[id]);
-      // Bitbucket Cloud and Azure DevOps have one public origin: their row saves credentials (and Azure's organizations).
       if (f.fixed) {
         const token = String(v.token || "").trim() || f.token;
         const next: { url: string; token: string; user?: string; orgs?: string[] } = { url: f.url, token };
@@ -226,16 +204,11 @@ export const FORGE_CONNECTIONS: Record<string, ForgeConnection> = Object.fromEnt
       return { ok: true, reply: await FORGE_API[id].test() };
     },
   }]));
-// GitHub App manifest flow: the browser posts a manifest to GitHub, the user clicks Create once, GitHub returns a code
-// to /github/manifest/callback, and the conversion gives us the app (sign-in client id + secret, and an id + key that
-// list the repositories it is installed on).
-// `http.setCookie(name, value, maxAgeSeconds)` is the route's cookie writer.
 async function githubManifest(body: Body, http: CookieWriter): Promise<ActionResult> {
   if (!PB_URL) throw new Error("Sign-in is not available in file-storage mode (set PB_URL)");
   if ((await store.getOAuth()).providers.some((p) => p.name === "github" && p.clientId)) throw new Error("GitHub already has an app; turn sign-in off under Auth providers to replace it");
   const state = randomBytes(16).toString("hex");
   http.setCookie("pr_manifest", state, 600);
-  // only a path on this site: the manifest callback redirects there
   if (typeof body?.returnTo === "string" && /^\/(?![/\\])/.test(body.returnTo)) {
     http.setCookie("pr_manifest_return", body.returnTo, 600);
   }
@@ -259,21 +232,14 @@ async function githubManifest(body: Body, http: CookieWriter): Promise<ActionRes
       metadata: "read",
       administration: "read",
     },
-    // false: GitHub then sends the installer to setup_url (onboarding) instead of the sign-in callback
     request_oauth_on_install: false,
-    // GitHub refuses a localhost webhook URL; a laptop gets events through the forwarder instead.
     ...(LOCAL_APP_URL ? {} : { hook_attributes: { url: webhookUrl("github"), active: true }, default_events: ["pull_request", "issue_comment", "pull_request_review_comment"] }),
   };
   return { submit: { url: `https://github.com/settings/apps/new?state=${state}`, fields: { manifest: JSON.stringify(manifest) } } };
 }
-// Admin / Git providers and Admin / Auth providers draw the same table: a row per provider with Provider, Server and Status.
-// Only the row's action differs: Test and a gear for the connection there, a sign-in toggle here.
 const PROVIDER_COLUMNS: { key: string; label: string }[] = [{ key: "provider", label: "Provider" }, { key: "server", label: "Server" }, { key: "status", label: "Status" }];
 const PROVIDER_ICONS: Record<string, string> = { github: "https://github.com/github.png?size=64", forgejo: "https://forgejo.org/favicon.svg", gitea: "https://github.com/go-gitea.png?size=64", bitbucket: "/providers/bitbucket.svg", bitbucketdc: "/providers/bitbucket.svg", gitlab: "/providers/gitlab.svg", azure: "/providers/azure-devops.svg", microsoft: "/providers/microsoft.svg", jira: "https://github.com/atlassian.png?size=64", linear: "https://github.com/linear.png?size=64" };
 const providerUrl = (id: string) => (id === "github" ? "https://github.com" : FORGES[id].url);
-// `as` overrides what the row shows (the Auth providers page draws Azure DevOps' sign-in as Microsoft Entra ID).
-// Every provider table (Git providers, Sign-in, Issue trackers, Model provider) says only Connected or Not connected;
-// what a connection needs (a key, a server, a tenant) is in the row's settings.
 const connection = (ok: boolean): CellObject => (ok ? { text: "Connected", tone: "ok" } : { text: "Not connected", tone: "muted" });
 function providerRow(id: string, status: CellObject, extra: Pick<Row, "actions" | "settings" | "toggle" | "toggleDisabled">, as: { label?: string; url?: string; icon?: string } = {}): Row {
   const label = as.label || (id === "github" ? "GitHub" : FORGES[id].label);
@@ -289,7 +255,6 @@ function providerRow(id: string, status: CellObject, extra: Pick<Row, "actions" 
     ...extra,
   };
 }
-// The SSO row: its server is the issuer; the dialog also holds the email domains, auto-admission and "Require SSO".
 function ssoRow(id: string, current: Partial<OAuthProviderConfig>, on: boolean, sso: SsoSetting): Row {
   return providerRow(id, connection(on), {
     toggle: on,
@@ -315,10 +280,8 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
     title: "Manage repositories",
     group: "workspace",
     access: "admin",
-    // Scoped to the active organization: only its repositories are listed, offered, or touched on save.
     async load({ org } = {}) {
       const list = (await repos()).filter((r) => !org || r.startsWith(`${org}/`));
-      // A repository's own settings live on its Repository settings page; this list only summarises them.
       const items = await Promise.all(list.map(async (r) => {
         const [files, rc, learnings, accepted] = await Promise.all([guideFiles(r), reviewConfig(r), getRepoLearnings(r), getRepoAccepted(r)]);
         const meta = [
@@ -357,7 +320,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       const mine = [...new Set([...listed.map((it) => clean(it.id)), add].filter(Boolean))];
       for (const r of mine) if (!REPO_RE.test(r)) throw new Error(`Not an owner/name: ${r}`);
       if (org) for (const r of listed.map((it) => clean(it.id))) if (!r.startsWith(`${org}/`)) throw new Error(`${r} is not under ${org}`);
-      // other organizations' repositories are untouched by a scoped save
       const others = org ? (await repos()).filter((r) => !r.startsWith(`${org}/`)) : [];
       const next = [...others, ...mine];
       if (add && !arr(v.list).map(clean).includes(add)) {
@@ -372,7 +334,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       await store.setSetting("repos", next);
       await auditRepos(before, next);
       reposChanged(before, next).catch((e) => console.warn(`[repos] ${e.message}`));
-      // a removed repository's learned rules and signal go with its learnings
       for (const r of before.filter((x) => !next.includes(x))) if (await store.getSetting(`learned:${r}`)) await store.setSetting(`learned:${r}`, { signals: [], rules: {} });
       const [guides, repoSettings] = await Promise.all([
         store.getSetting("guides").then((x) => ({ ...(x || {}) })),
@@ -381,7 +342,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       for (const k of Object.keys(guides)) if (!next.includes(k)) delete guides[k];
       for (const k of Object.keys(repoSettings)) if (!next.includes(k)) delete repoSettings[k];
       await Promise.all([store.setSetting("guides", guides), store.setSetting("repoSettings", repoSettings)]);
-      // a removed repository also leaves developers' access lists and pending invites, so re-adding it grants nothing
       await accessQueue(async () => {
         const [access0, invites0] = await Promise.all([store.getSetting("access"), store.getSetting("invites")]);
         const access = Object.fromEntries(Object.entries(access0 || {}).map(([id, list]): [string, string[]] => [id, (Array.isArray(list) ? list : []).filter((r) => next.includes(r))]));
@@ -390,8 +350,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       });
     },
   },
-  // One onboarded repository's settings, opened from its sidebar entry (/repo/<id>/settings); not listed in the sidebar's
-  // Settings or Admin groups. The repository travels as ?repo= next to ?org=.
   repo: {
     title: "Repository settings",
     group: "repo",
@@ -403,7 +361,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
         store.getSetting("reviewSla"), store.getSetting("repoSettings")]);
       const orgSla = slaHoursOf(repo, slas || {});
       const queue = rs0?.[repo]?.queue || {};
-      // One section, one Save: review settings, guidelines and learnings are all this repository's.
       const sections: Section[] = [
         {
           id: "repo",
@@ -464,8 +421,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
           ...(rules.error ? { description: `Drafting a rule failed: ${rules.error}` } : {}),
           fields: [{ key: "rows", label: "Learnings", type: "table", columns: [{ key: "rule", label: "Rule" }, { key: "status", label: "Status" }, { key: "fixed", label: "Fixed" }, { key: "ignored", label: "Ignored" }, { key: "dismissed", label: "Dismissed" }, { key: "reactions", label: "👍 / 👎" }] }],
         },
-        // Review next for this repository (core/review-next.ts): its own SLA and suggested reviewers, stored apart from
-        // the review settings (repoSettings[repo].queue).
         {
           id: "queue",
           title: "Review queue",
@@ -475,7 +430,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
           ],
           actions: [{ id: "save", label: "Save" }],
         },
-        // Runs pull-request code: its own section and save, stored apart from the review settings (core/sandbox.ts).
         {
           id: "sandbox",
           title: "Sandbox run",
@@ -509,7 +463,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
             configFile,
             ...(files.length ? { useGuides: guides?.[repo]?.use ?? true } : { noGuides: "No AGENTS.md or CLAUDE.md at the root" }),
             accepted,
-            // not drawn: what the page loaded, so a save can tell removals from items added meanwhile
             loadedAccepted: accepted,
           },
           rules: { rows: rules.rows.map(ruleTableRow) },
@@ -540,9 +493,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       const v = rec(body.repo);
       if ("related" in v) v.related = validateRelated(repo, v.related, await repos());
       const [guides0, rs0, current] = await Promise.all([store.getSetting("guides"), store.getSetting("repoSettings"), reviewConfig(repo)]);
-      // Only what was sent changes. Review keys merge over the current values. Lists apply removals only: items the
-      // page loaded (`loadedLearnings` / `loadedAccepted`) and no longer sends are dropped from the current list, so a
-      // learning dismissed or a fix accepted while the page was open is kept.
       const pruned = (now: unknown, loaded: unknown, sent: unknown) => {
         const keep = new Set(normalizeLearningList(sent));
         const gone = normalizeLearningList(loaded).filter((x) => !keep.has(x));
@@ -555,7 +505,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       if ("accepted" in v) next.accepted = pruned(await getRepoAccepted(repo), v.loadedAccepted, v.accepted);
       await Promise.all([store.setSetting("guides", { ...(guides0 || {}), [repo]: g }), store.setSetting("repoSettings", { ...(rs0 || {}), [repo]: next })]);
     },
-    // Learnings table rows (learned.ts): accept or reject a suggestion, lock a rule on, switch it off or on, remove it.
     actions: Object.fromEntries((["accept", "remove", "lock", "switch"] as const).map((id): [string, PageAction] => [id, async (body, _http, { org = "", repo = "" } = {}) => {
       await onboardedRepo(repo, org);
       return { message: await ruleAction(repo, String(body.item || ""), id) };
@@ -575,7 +524,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
         llmCanList ? listModels(p.api === "anthropic" ? "anthropic" : "openai", c) : [],
         s1.provider === "jev" && s1.apiKey ? listModels("s1-typesafe", s1) : S1_PROVIDERS[s1.provider]?.listPrefix ? listModels("s1-openrouter", s1) : [],
       ]);
-      // One table, a row per engine; the gear opens that engine's provider, model, key and URL (same fields as before).
       const llmFields: Field[] = [
             { key: "provider", label: "Provider", type: "select", options: Object.entries(PROVIDERS).map(([value, x]) => ({ value, label: x.label, icon: providerIcon(value) })) },
             { key: "model", label: "Model", type: "select", hint: llmLive.length ? `${llmLive.length} models listed by ${p.label}.` : c.provider === "custom" ? "Type the model id your endpoint serves." : "Paste a key to list the provider's models.", optionsFrom: { action: "listmodels", on: ["provider", "apiKey", "baseUrl"] }, optionsBy: { field: "provider", map: { ...Object.fromEntries(Object.entries(PROVIDERS).map(([k, x]) => [k, x.models.map((value) => ({ value, label: value, icon: modelIcon(value, k) }))])), ...(llmLive.length ? { [c.provider]: llmLive } : {}) } } },
@@ -620,7 +568,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
           actions: [{ id: "probe", label: "Test", ...(s1Spec ? {} : { disabled: true }) }],
           settings: { title: "System One model", description: "Typed scores and merge gates in one fast pass. Owns scoring when configured; runs alongside the language model.", fields: [
             ...s1Fields,
-            // Fast triage: System One rates correctness risk and blast radius of each PR and sets the codeotter/triage status.
             { key: "triageAuto", label: "Fast triage", type: "checkbox", text: "Triage new and updated pull requests and set the codeotter/triage status", hideWhen: { field: "provider", in: ["none"] } },
             { key: "triageStopAt", label: "Fail triage at risk", type: "range", min: TRIAGE_STOP.min, max: TRIAGE_STOP.max, step: TRIAGE_STOP.step, hint: "codeotter/triage fails at or above this correctness risk.", hideWhen: { field: "provider", in: ["none"] } },
           ], values: { provider: s1.provider, model: s1.model, apiKey: "", baseUrl: s1.baseUrl, contextChars: s1.local ? "" : s1.contextChars ?? "", status: s1.local ? localStatus(s1.local).text : "", triageAuto: triage.auto, triageStopAt: triage.stopAt } },
@@ -637,8 +584,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       return { sections, values: { engines: { rows } } };
     },
     async save(body) {
-      // The engines table posts its rows with the edited one marked; it is applied in the { llm | s1: {...}, triage }
-      // shape, which is also accepted directly. Fast triage lives in the System One dialog.
       const edited = editedRow(body.engines, (r) => r.id === "llm" || r.id === "s1");
       if (edited) {
         const v = rec(rec(edited.settings).values);
@@ -671,8 +616,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       }
     },
     actions: {
-      // Live model list for the dialog's Model picker, from what is typed there (nothing is saved). A blank key uses the
-      // saved one only for the saved provider and base URL, the same rule as save.
       async listmodels(body) {
         const engine = body.row === "s1" ? "s1" : "llm";
         const provider = String(body.provider || "");
@@ -705,8 +648,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       return { ok: /ok/i.test(reply), reply: reply.trim().slice(0, 200), ms: Date.now() - t };
     },
   },
-  // Repository access: where onboarded repositories are read from. Sign-in is the separate OAuth page; any login can
-  // review any connected provider's repositories.
   git: {
     title: "Git providers",
     group: "admin",
@@ -715,8 +656,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       const githubToken = (await store.getSetting("githubToken")) || "";
       const app = (await store.getSetting("githubApp")) || {};
       const forward = !!(await store.getSetting("webhookForward"));
-      // "Create app" makes the provider's OAuth app (GitHub: the app manifest flow, which also gives repository
-      // discovery and the webhook; Forgejo/Gitea: their OAuth2 API with the saved token) and turns sign-in with it on.
       const o = PB_URL ? await store.getOAuth() : { providers: [] };
       const hasApp = (id: string) => o.providers.some((p) => p.name === LOGIN_PROVIDERS[id].pb && p.clientId);
       const rows: Row[] = [
@@ -739,7 +678,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
           },
         }),
         ...Object.entries(FORGES).map(([id, f]) => providerRow(id, connection(!!f.token), {
-          // Create app: only Forgejo and Gitea can mint an OAuth app through their API
           actions: [{ id: `test${id}`, label: "Test", ...(f.url && (!f.fixed || f.token) ? {} : { disabled: true }) }, { id: `app${id}`, label: "Create app", ...(f.kind !== "gitea" || !PB_URL || !f.url || !f.token || hasApp(id) ? { disabled: true } : {}) }],
           settings: {
             title: `${f.label} connection`,
@@ -773,7 +711,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       },
       ...Object.fromEntries(Object.entries(FORGES).filter(([, f]) => f.kind === "gitea").map(([id, f]): [string, PageAction] => [`app${id}`, async () => {
         if (!PB_URL) throw new Error("Sign-in requires PocketBase (PB_URL)");
-        // the button is disabled then too; a stale page or a repeated request must not mint a second app and overwrite working credentials
         if ((await store.getOAuth()).providers.some((p) => p.name === f.pb && p.clientId)) throw new Error(`${f.label} already has an OAuth app; turn sign-in off under Auth providers to replace it`);
         let app: unknown;
         try {
@@ -787,14 +724,11 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
         await SETTINGS_PAGES.oauth.save({ [`${id}oauth`]: { enabled: true, clientId: app.client_id, clientSecret: app.client_secret } });
         return { message: `${f.label} OAuth app created. Sign-in with ${f.label} is on.` };
       }])),
-      // GitHub App manifest flow: the browser posts a manifest to GitHub, the user clicks Create once, GitHub returns a
-      // code to /github/manifest/callback, and the conversion gives us the client id + secret to store in PocketBase.
       async connect(body, http) {
         return githubManifest(body, http);
       },
     },
     async save(body) {
-      // The table posts its rows with the edited one marked; it is applied in the { github | [forge]: { url?, token } } shape.
       const edited = editedRow(body.providers, (r) => r.id === "github" || !!FORGES[String(r.id)]);
       if (edited) {
         const v = rec(rec(edited.settings).values);
@@ -815,7 +749,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       for (const connection of Object.values(FORGE_CONNECTIONS)) await connection.save(body);
     },
   },
-  // Jira and Linear: tickets named by a pull request become linked issues of its review. Same table as Git providers.
   trackers: {
     title: "Issue trackers",
     group: "admin",
@@ -880,7 +813,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       testlinear: async () => ({ message: await testLinear(await trackerSettings()) }),
     },
     async save(body) {
-      // The table posts its rows with the edited one marked; also accepted directly as { jira | linear: { ... } }.
       const edited = editedRow(body.trackers, (r) => r.id === "jira" || r.id === "linear");
       if (edited) body = { [String(edited.id)]: rec(rec(edited.settings).values) };
       const current = await trackerSettings();
@@ -893,7 +825,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
           const token = String(v.token || "").trim() || current.jira?.token || "";
           const email = String(v.email ?? current.jira?.email ?? "").trim();
           if (/[:\s]/.test(email)) throw new Error("Jira account email must not contain spaces or a colon");
-          // a new server never inherits the token saved for the old one
           if (url !== (current.jira?.url || "") && !String(v.token || "").trim() && current.jira?.token) throw new Error("Enter the API token for the new Jira URL");
           next.jira = { url, email, token, projects: trackerKeys(v.projects ?? current.jira?.projects) };
         }
@@ -911,8 +842,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
     title: "Auth providers",
     group: "admin",
     access: "admin",
-    // Sign-in: a table row per provider with a toggle. Turning one on asks for its client ID and secret; turning it off
-    // removes them. A self-hosted provider's toggle stays disabled until its server is set under Git providers.
     async load(): Promise<PageData> {
       if (!PB_URL) return { sections: [{ id: "signin", title: "Sign-in", description: "Sign-in requires PocketBase (PB_URL).", fields: [] }], values: {} };
       const o = await store.getOAuth();
@@ -957,8 +886,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
       },
     },
     async save(body) {
-      // The sign-in table posts its rows with the toggled one marked; it is applied in the per-provider
-      // { oauth | <forge>oauth: { enabled, clientId, clientSecret } } shape, which is also accepted directly.
       const edited = editedRow(body.signin, (r) => !!LOGIN_PROVIDERS[String(r.id)]);
       if (edited) {
         const v = rec(rec(edited.settings).values);
@@ -986,7 +913,6 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
           providers.push(oauthProvider(id, current, clientId, v.clientSecret, v.tenant ?? entraTenant(current)));
           continue;
         }
-        // Another issuer's subjects are not this one's: accounts linked to the old one would be reachable by strangers.
         const ep = await discoverOidc(v.issuer ?? before.issuer);
         if (before.issuer && before.issuer !== ep.issuer && (await store.hasForgeIdentities(SSO_PB))) throw new Error("Cannot change the SSO issuer while accounts are linked to it");
         providers.push(ssoProvider(current, clientId, v.clientSecret, v.displayName ?? current?.displayName, ep));
@@ -997,23 +923,17 @@ export const SETTINGS_PAGES: Record<string, SettingsPage> = {
     },
   },
 };
-// Manage accounts: a table row per account and per pending invite; the gear sets role and (developers) repositories.
-// The first sign-in creates the owner; every later account comes from an invite (settings "invites"), matched in admit().
-// Developer repositories live in settings "access" (user id -> repository ids).
 const INVITE_ROLES: Role[] = ["developer", "admin"];
 const INVITE_LOGIN_RE = /^[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?$/;
 const INVITE_EMAIL_RE = /^[^\s@"\\]+@[^\s@"\\]+\.[^\s@"\\]+$/;
-// Sign-in providers that are enabled in PocketBase, as select options.
 async function signInOptions() {
   try {
     const m = await store.authMethods();
     return Object.entries(LOGIN_PROVIDERS).filter(([, spec]) => m.oauth2?.enabled && m.oauth2.providers.some((p) => p.name === spec.pb)).map(([value, spec]) => ({ value, label: spec.label }));
   } catch { return []; }
 }
-// Only onboarded repositories can be assigned; anything else in the request is dropped.
 const assignableRepos = async (list: unknown) => { const all = await repos(); return [...new Set((Array.isArray(list) ? list : []).map(String))].filter((r) => all.includes(r)); };
 const reposCell = (role: string, list: string[] = []): Cell => (role !== "developer" ? "All" : list.length === 0 ? { text: "None", tone: "muted" } : list.length <= 2 ? list.map(repoLabel).join(", ") : `${list.length} repositories`);
-// Its own invite() makes it more than a SettingsPage.
 const accountsPage: SettingsPage & { invite(v: Body): Promise<void> } = {
   title: "Manage accounts",
   group: "workspace",
@@ -1085,8 +1005,6 @@ const accountsPage: SettingsPage & { invite(v: Body): Promise<void> } = {
     const v = rec(body.accounts);
     const users = await store.users();
     const next = new Map<string, Role | "" | undefined>(users.map((u) => [u.id, u.role]));
-    // The table posts its rows with the edited one marked; the list shape ({ list: [{ id, settings }] }) is still accepted.
-    // Pending invite rows (id "invite:…") have no settings and are changed only through their Remove action.
     const changed = (v.rows ? arr(v.rows).map(rec).filter((r) => r.edited) : arr(v.list).map((it) => (typeof it === "string" ? { id: it } : rec(it)))).filter((it) => !String(it.id).startsWith("invite:"));
     if (v.list) for (const u of users) if (!changed.some((it) => it.id === u.id)) throw new Error("Removing accounts is not supported yet; change the role instead");
     const access = { ...((await store.getSetting("access")) || {}) };
@@ -1107,8 +1025,6 @@ const accountsPage: SettingsPage & { invite(v: Body): Promise<void> } = {
     if (accessChanged) await store.setSetting("access", access);
     for (const [id, role] of next) if (role !== users.find((u) => u.id === id)?.role && isRole(role)) await store.setRole(id, role);
   },
-  // A pending invite: provider + lowercased username, or a GitHub email (PocketBase keeps only GitHub's verified email),
-  // or for Microsoft an email (Entra has no username; sign-in is pinned to one tenant, see oauthProvider).
   async invite(v) {
     const login = String(v.login || "").trim().toLowerCase();
     const provider = String(v.provider || "");
@@ -1136,8 +1052,6 @@ const accountsPage: SettingsPage & { invite(v: Body): Promise<void> } = {
   },
 };
 SETTINGS_PAGES.accounts = accountsPage;
-// Review next (Home): hours from opening to the first review before an open pull request is overdue, kept per
-// organization; repositories may override it on Repository settings (listed here, with their suggested reviewers).
 SETTINGS_PAGES.queue = {
   title: "Review queue",
   group: "workspace",
@@ -1178,9 +1092,6 @@ SETTINGS_PAGES.queue = {
   },
 };
 SETTINGS_PAGES.audit = auditPage;
-// MCP connections: the /mcp endpoint and personal access tokens for MCP clients. Every role manages its own tokens
-// (developers included: a token sees only what its account sees); owners also see and revoke everyone's.
-// A new token is shown once, in the reply to the save that created it.
 const freshMcpTokens = new Map<string, string>();
 const mcpEndpoint = (org = "") => `${APP_URL}/mcp${org ? `?org=${encodeURIComponent(org)}` : ""}`;
 const day = (iso?: string) => (iso ? iso.slice(0, 10) : "");
@@ -1270,11 +1181,7 @@ SETTINGS_PAGES.mcp = {
     },
   },
 };
-// Local models page: what is downloaded, what is available, one action per row. Nothing downloads by itself.
-// What a running sidecar reports as its device, as GPU or CPU: laya and llama.cpp say vulkan:N / VulkanN / cuda /
-// metal, the Python sidecar cuda or cpu.
 const deviceKind = (device: string | undefined) => (/cpu/i.test(device || "") ? "CPU" : /vulkan|cuda|metal|rocm|hip|gpu|sycl|opencl/i.test(device || "") ? "GPU" : "");
-// Display names; the catalog ids (laya, llama, codereviewer) stay internal. "laya" is the ggmlc runtime and serves every System One model.
 const RUNTIME_LABEL: Record<string, string> = { laya: "ggmlc", llama: "llama.cpp", codereviewer: "Python (PyTorch)" };
 SETTINGS_PAGES.models = {
   title: "Local models",
@@ -1284,8 +1191,6 @@ SETTINGS_PAGES.models = {
     const s1 = await s1Config();
     const llm = await llmConfig();
     const lastDevices = (await store.getSetting("runtimeDevices")) || {};
-    // Where a runtime runs, whether or not it is loaded: the override env var, else the device it is on or last ran on,
-    // else the runtime's own choice (a discrete GPU when there is one).
     const deviceOf = (runtime: string): CellObject => {
       const override = runtime === "laya" ? process.env.S1_DEVICE : process.env.LLM_DEVICE;
       const live = Object.values(sidecars).find((x) => x.proc && x.ready && LOCAL[String(x.id)]?.runtime === runtime)?.device;
@@ -1299,7 +1204,6 @@ SETTINGS_PAGES.models = {
       const active = m.kind === "s1" ? s1.provider === m.id : llm.provider === `local_${m.id}`;
       const label = m.label.replace(" (local)", "");
       const pct = st.state === "downloading" && d?.total ? Math.round((d.done / d.total) * 100) : undefined;
-      // Table row: the same columns for both tables; license, notes and the context note sit in the model's info tooltip.
       return {
         id: m.id,
         label,
@@ -1312,8 +1216,6 @@ SETTINGS_PAGES.models = {
           device: deviceOf(m.runtime),
           status: active ? { text: "Active", tone: "ok" } : st.state === "ready" ? { text: "Downloaded", tone: "ok" } : st.state === "downloading" ? { text: st.text, tone: "warn", ...(pct !== undefined ? { progress: pct } : {}) } : st.state === "missing" ? { text: "Not downloaded", tone: "muted" } : { text: st.text, tone: "warn" },
         },
-        // One main button that follows the state (Download until downloaded, then Use; disabled while downloading and on
-        // the active model), and Delete as an icon, disabled until there is something to delete.
         actions: [
           st.state === "ready"
             ? { id: "use", label: "Use", icon: "check", variant: "default", ...(active ? { disabled: true } : {}) }
@@ -1325,8 +1227,6 @@ SETTINGS_PAGES.models = {
     };
     const llmRows = LOCAL_LLM.map(row);
     const s1Rows = LOCAL_S1.map(row);
-    // One row per runtime: which engine uses it, whether it is installed, and the device of the model it is serving
-    // (or, while idle, the device it last ran on).
     const runtimeRows = Object.keys(RUNTIMES).map((name): Row => {
       const sc = Object.values(sidecars).find((x) => x.proc && x.ready && LOCAL[String(x.id)]?.runtime === name);
       const py = RUNTIMES[name].kind === "python";
@@ -1346,7 +1246,6 @@ SETTINGS_PAGES.models = {
       };
     });
     const poll = (rows: Row[]) => (rows.some((r) => r.state === "downloading") ? 2000 : 0);
-    // Same two engines as Model provider: both are used together. Download / Use / Delete per row; nothing downloads by itself.
     const columns: { key: string; label: string }[] = [{ key: "model", label: "Model" }, { key: "maker", label: "Maker" }, { key: "size", label: "Size" }, { key: "context", label: "Context" }, { key: "runtime", label: "Runtime" }, { key: "device", label: "Runs on" }, { key: "status", label: "Status" }];
     const sections: Section[] = [
       {
@@ -1406,7 +1305,6 @@ SETTINGS_PAGES.models = {
   },
 };
 
-// Static analyzers: install-wide availability. Each runs from PATH or a pinned download started here; repositories opt in.
 SETTINGS_PAGES.analyzers = {
   title: "Analyzers",
   group: "admin",
@@ -1472,6 +1370,5 @@ SETTINGS_PAGES.analyzers = {
 
 export const settingsPages = async (user: { role?: Role | "" } | null | undefined) => {
   const role = await effectiveRole(user);
-  // group "settings" = organization-scoped pages; group "admin" = platform-wide pages, shown to admins and owners in every organization
   return Object.entries(SETTINGS_PAGES).filter(([, p]) => allowed(role, p.access)).map(([id, p]) => ({ id, title: p.title, group: p.group || "settings" }));
 };

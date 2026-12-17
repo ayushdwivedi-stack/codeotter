@@ -1,5 +1,4 @@
-// Issue trackers: Jira and Linear tickets named by a pull request (title, branch, description), fetched as linked issues.
-// The Jira server and both credentials come only from settings (Settings → System → Issue trackers), never from the PR.
+// Jira and Linear tickets as linked issues.
 import { store } from "./store.ts";
 import { guardedFetch } from "./outbound.ts";
 import type { LinkedIssue } from "./context.ts";
@@ -16,14 +15,12 @@ const MAX_TICKETS = 3;
 const TIMEOUT_MS = 15000;
 const CACHE_MS = 5 * 60 * 1000;
 export const TRACKER_KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
-// A ticket key: a project or team key, a dash and a number not starting with 0, standing alone (not part of a longer word).
 const KEY_RE = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-([1-9]\d{0,6})(?![A-Za-z0-9])/g;
 const LINEAR_URL_RE = /https:\/\/linear\.app\/[\w-]+\/issue\/([A-Za-z][A-Za-z0-9]{1,9}-[1-9]\d{0,6})\b/g;
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const str = (x: unknown): string => (typeof x === "string" ? x : "");
 
-// Project / team keys as typed in settings: "ABC, ops" -> ["ABC", "OPS"]; anything that is not a key is refused.
 export function trackerKeys(value: unknown): string[] {
   const list = Array.isArray(value) ? value.map(String) : String(value ?? "").split(/[\s,]+/);
   const keys = [...new Set(list.map((k) => k.trim().toUpperCase()).filter(Boolean))];
@@ -31,7 +28,6 @@ export function trackerKeys(value: unknown): string[] {
   return keys;
 }
 
-// The Jira base URL: HTTP(S), no credentials, query or fragment; a path is kept for Data Center under a context path.
 export function jiraBase(value: unknown): string {
   const raw = String(value ?? "").trim();
   if (!raw) return "";
@@ -42,9 +38,6 @@ export function jiraBase(value: unknown): string {
   return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
 }
 
-// Ticket keys named in the title, description and branch. Jira keys count only for configured projects and Linear keys
-// only for configured teams (so UTF-8, SHA-256 or ISO-8601 never match); a linear.app issue URL counts on its own.
-// The branch is matched case-insensitively (feature/abc-123-login); prose needs the upper-case key.
 export function ticketRefs(pr: TicketSource | null | undefined, s: TrackerSettings): TicketRef[] {
   const jira = new Set(jiraReady(s.jira) ? s.jira?.projects || [] : []);
   const linear = new Set(linearReady(s.linear) ? s.linear?.teams || [] : []);
@@ -71,8 +64,6 @@ export function ticketRefs(pr: TicketSource | null | undefined, s: TrackerSettin
 const jiraReady = (j: Partial<JiraSetting> | undefined): j is Partial<JiraSetting> & { url: string; token: string } => !!(j?.url && j.token);
 const linearReady = (l: Partial<LinearSetting> | undefined): l is Partial<LinearSetting> & { apiKey: string } => !!l?.apiKey;
 
-// Atlassian Document Format (Jira Cloud v3 rich text) to plain text: paragraphs and headings on their own lines,
-// list items as "- ", mentions and emoji by their text, code blocks kept. Unknown nodes contribute their children.
 export function adfToText(node: unknown): string {
   const walk = (n: unknown, depth: number): string => {
     if (typeof n === "string") return n;
@@ -97,7 +88,6 @@ export function adfToText(node: unknown): string {
   return walk(node, 0).replace(/\n{3,}/g, "\n\n").trim();
 }
 
-// fetch with a timeout and no redirects followed: credentials only ever reach the configured address.
 async function call(url: string, init: RequestInit): Promise<unknown> {
   const res = await guardedFetch(`tracker:${new URL(url).host}`, new URL(url).host, url, { ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (res.status >= 300 && res.status < 400) throw new Error(`${new URL(url).host} answered with a redirect; set the address it redirects to`);
@@ -106,8 +96,6 @@ async function call(url: string, init: RequestInit): Promise<unknown> {
   try { return JSON.parse(text) as unknown; } catch { throw new Error(`${new URL(url).host} returned a non-JSON answer`); }
 }
 
-// Jira Cloud: email + API token (Basic) on REST v3, descriptions in ADF. Data Center: a personal access token (Bearer)
-// on REST v2, descriptions in wiki markup. Which one is decided by whether an email is set.
 function jiraRequest(j: Partial<JiraSetting> & { url: string; token: string }, path: string): Promise<unknown> {
   const cloud = !!j.email;
   const auth = cloud ? `Basic ${Buffer.from(`${j.email}:${j.token}`).toString("base64")}` : `Bearer ${j.token}`;
@@ -122,7 +110,6 @@ export async function fetchJiraTicket(j: Partial<JiraSetting>, key: string): Pro
   if (!isObj(raw) || !isObj(raw.fields)) return null;
   const f = raw.fields;
   const names = isObj(raw.names) ? raw.names : {};
-  // Acceptance criteria are a custom field on most sites; found by its display name.
   const criteria = Object.entries(names).filter(([, n]) => /acceptance\s*criteria/i.test(str(n))).map(([id]) => richText(f[id])).filter(Boolean).join("\n");
   const issueKey = str(raw.key) || key;
   return {
@@ -154,7 +141,6 @@ export async function fetchLinearTicket(l: Partial<LinearSetting>, key: string):
   const identifier = str(i.identifier) || key;
   const url = str(i.url);
   const description = str(i.description).trim();
-  // Linear has no criteria field; teams write them as a section of the description.
   const criteria = (description.match(/(?:^|\n)#{1,6}\s*acceptance criteria\s*\n([\s\S]*?)(?=\n#{1,6}\s|$)/i) || [])[1]?.trim() || "";
   return {
     number: Number(identifier.split("-")[1]) || 0,
@@ -168,7 +154,6 @@ export async function fetchLinearTicket(l: Partial<LinearSetting>, key: string):
   };
 }
 
-// Fetched tickets, kept briefly so a re-review or the next commit does not ask again.
 const cache = new Map<string, { at: number; value: LinkedIssue | null }>();
 export const clearTicketCache = () => cache.clear();
 
@@ -177,7 +162,6 @@ export async function trackerSettings(): Promise<TrackerSettings> {
   return isObj(s) ? s : {};
 }
 
-// The tickets a pull request names, fetched from their tracker. A ticket that cannot be read is left out.
 export async function linkedTickets(pr: TicketSource | null | undefined, settings?: TrackerSettings): Promise<LinkedIssue[]> {
   const s = settings || await trackerSettings();
   const refs = ticketRefs(pr, s);
@@ -190,7 +174,6 @@ export async function linkedTickets(pr: TicketSource | null | undefined, setting
       cache.set(id, { at: Date.now(), value });
       return value;
     } catch (e) {
-      // a ticket that does not exist (or is not visible to the token) is remembered too; other failures are retried
       if (isObj(e) && (e.status === 404 || e.status === 403)) cache.set(id, { at: Date.now(), value: null });
       console.warn(`[trackers] ${key}: ${e instanceof Error ? e.message : String(e)}`);
       return null;
