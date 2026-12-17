@@ -3,13 +3,36 @@ on:
   push:
     branches: [main]
     paths-ignore: ['docs/**']
+  # No paths-ignore here: "CI passed" is required on main, and a workflow that never starts would leave it pending.
   pull_request:
-    paths-ignore: ['docs/**']
 permissions:
   contents: read
   checks: write
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - id: diff
+        name: Skip the rest when only docs/ changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          code=true
+          if [ -n "$PR" ]; then
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')"
+            if [ -n "$files" ] && ! grep -qv '^docs/' <<<"$files"; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -41,6 +64,8 @@ jobs:
           path: web/test-results/
           if-no-files-found: ignore
   npm-package:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -55,6 +80,8 @@ jobs:
       - name: Pack, install the tarball and run it (Node ${{ matrix.node }})
         run: npm run test:pack
   sandbox-docker:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -83,6 +110,8 @@ jobs:
           CODEOTTER_LIVE_DOCKER: "1"
           CODEOTTER_RELATED_IMAGE: ${{ matrix.server }}
   plugin-validate:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -92,3 +121,15 @@ jobs:
         with: { node-version: 24 }
       - name: Validate the Claude Code marketplace and plugin manifests
         run: npx -y @anthropic-ai/claude-code@latest plugin validate .
+  # The one check the main ruleset requires: add new jobs to needs. Skipped jobs (docs-only) pass.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [changes, test, npm-package, sandbox-docker, plugin-validate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail when any job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
